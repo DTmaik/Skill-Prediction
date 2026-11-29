@@ -650,6 +650,13 @@ function setup(api) {
 				return 'drop';
 			}
 			if (g !== 10 && fakeCycloneSlow) removeCycloneSlow();
+			// bug report "es ghost": the client starts the Evasive Smash hit by itself when the server grants it (S_GRANT_SKILL 24:13),
+			// here 9 ms after a block press. The block reached the server first and the server ignored the hit during it, while SP had
+			// ended the block and shown the hit = ghost. Not predicted while our block is held: the server decides.
+			if (at(sid, 24, 10, 11, 12, 13) && blockHeld && runningIs(2)) {
+				api.recordPacket('MOD', 'Evasive Smash hit not predicted (block held, the server ignores it during the block)', {});
+				return 'pass';
+			}
 			if (g === 28) { setDstance(subOf(sid) !== 50, 'Intimidation'); return 'pass'; }
 
 			if (g === 10 && subOf(sid) === 0 && dstance) return 'pass';
@@ -745,7 +752,8 @@ function setup(api) {
 					const wait = flattenBlockWait();
 					if (wait > 0) { blockHeld = true; holdFlattenBlock(event, wait); return 'drop'; }
 				}
-				if (P115 && event.press && !sendingHeldBlock) {
+				if (event.press && !sendingHeldBlock) {
+					// P31 the same (bug report "es ghost": refused at 789 / 851 / 913 / 988, taken right after the server roll end)
 					const rollWait = rollBlockWait();
 					if (rollWait > 0) { blockHeld = true; holdFlattenBlock(event, rollWait, 'roll'); return 'drop'; }
 				}
