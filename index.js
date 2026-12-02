@@ -48,6 +48,11 @@ module.exports = function SkillPrediction(dispatch) {
 	// Class settings / learned values of the 115 client live in data-p115/<class>/ (first start: copied from data/), so the two clients
 	// never overwrite each other's learned values. data/shared.json (ping, omni keys) is used by both.
 	const P115 = p115.isP115(dispatch);
+	// client of the bug report: the OSTO 115 hybrid client is the 64-bit one, the P31 client is 32-bit
+	const CLIENT = {
+		name: P115 ? '64-bit (OSTO 115 hybrid client)' : '32-bit (P31 client)',
+		protocol: (() => { try { return Number((dispatch.dispatch || dispatch).protocolVersion) || 0; } catch (e) { return 0; } })()
+	};
 	if (P115) {
 		dispatch = p115.wrap(dispatch, (msg) => console.log(`[Skill-Prediction] 115 client: ${msg}`));
 		console.log('[Skill-Prediction] 115 client detected - packets are translated, data in data-p115/');
@@ -81,6 +86,7 @@ module.exports = function SkillPrediction(dispatch) {
 		try {
 			const inst = createPrediction(dispatch, def, {
 				modDir: __dirname,
+				client: CLIENT,
 				dataDir: path.join(DATA_ROOT, def.DATA_DIR || def.CMD),
 				initialState
 			});

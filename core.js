@@ -2736,6 +2736,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			`${NAME.toUpperCase()} FLIGHT RECORDER BUG REPORT (${new Date().toISOString()})`,
 			`Mod:        Skill-Prediction by Soaria`,
 			`Character:  ${player.name || 'unknown'} | ${JOB_NAMES[job] || (cid ? 'class ' + job : 'not logged in')} | level ${player.level || '?'} | server ${player.serverId || '?'} | player ID ${player.playerId || '?'}`,
+			`Client:     ${opts.client ? opts.client.name + (opts.client.protocol ? ' | protocol ' + opts.client.protocol : '') : 'unknown'}`,
 			`Note:       ${noteParts.join(' ').trim() || 'No note given'}`,
 			`Entries:    last ${slice.length} of ${packetRingBuffer.length} buffered packets`,
 			`State:      lastSkill=${lastSkill} | action=${action ? skillLabel(action.skillId) + (action.finished ? ' done' : ' running') : '-'} | client ID=${currentClientActionId}`,
