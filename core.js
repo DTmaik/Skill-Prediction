@@ -2511,10 +2511,15 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		if (CLS.reset) CLS.reset();
 	}
 
+	// character of the bug report (who made it, which class / server)
+	const JOB_NAMES = ['Warrior', 'Lancer', 'Slayer', 'Berserker', 'Sorcerer', 'Archer', 'Priest', 'Mystic', 'Reaper', 'Gunner', 'Brawler', 'Ninja', 'Valkyrie'];
+	const toPlayer = (e) => ({ name: String((e && e.name) || ''), level: Number(e && e.level) || 0, serverId: Number(e && e.serverId) || 0, playerId: Number(e && e.playerId) || 0 });
+	let player = toPlayer(opts.initialState && opts.initialState.player);
 	hook('S_LOGIN', 12, (event) => {
 		cid = event.gameId;
 		model = event.templateId;
 		job = (model - 10101) % 100;
+		player = toPlayer(event);
 		enabled = job === JOB;
 		glyphState = {};
 		resetState();
@@ -2697,7 +2702,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	const MAX_BUG_LOG_ENTRIES = 300;
 	const BUG_DIR_PATH = path.join(modDir, 'bug_reports');
-	const BUG_LATEST_PATH = path.join(modDir, 'bug_report_latest.log');
+	const OLD_LATEST_PATH = path.join(modDir, 'bug_report_latest.log'); // written by older versions, removed on the next report
 	const packetRingBuffer = [];
 	let lastRecordTime = 0;
 
@@ -2730,6 +2735,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			'='.repeat(80),
 			`${NAME.toUpperCase()} FLIGHT RECORDER BUG REPORT (${new Date().toISOString()})`,
 			`Mod:        Skill-Prediction by Soaria`,
+			`Character:  ${player.name || 'unknown'} | ${JOB_NAMES[job] || (cid ? 'class ' + job : 'not logged in')} | level ${player.level || '?'} | server ${player.serverId || '?'} | player ID ${player.playerId || '?'}`,
 			`Note:       ${noteParts.join(' ').trim() || 'No note given'}`,
 			`Entries:    last ${slice.length} of ${packetRingBuffer.length} buffered packets`,
 			`State:      lastSkill=${lastSkill} | action=${action ? skillLabel(action.skillId) + (action.finished ? ' done' : ' running') : '-'} | client ID=${currentClientActionId}`,
@@ -2751,9 +2757,11 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			const slug = noteParts.join(' ').trim().toLowerCase()
 				.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
 				.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
-			fs.writeFileSync(path.join(BUG_DIR_PATH, `${CMD}_bug_report_${stamp}${slug ? '_' + slug : ''}.log`), text, 'utf8');
-			fs.writeFileSync(BUG_LATEST_PATH, text, 'utf8');
-			sendChat(`Last ${slice.length} packets saved to <font color="#FFD700">bug_report_latest.log</font> and the bug_reports folder.`);
+			const who = player.name.replace(/[^A-Za-z0-9]+/g, '').slice(0, 20);
+			const bugFile = `${CMD}_bug_report_${stamp}${who ? '_' + who : ''}${slug ? '_' + slug : ''}.log`;
+			fs.writeFileSync(path.join(BUG_DIR_PATH, bugFile), text, 'utf8');
+			try { if (fs.existsSync(OLD_LATEST_PATH)) fs.unlinkSync(OLD_LATEST_PATH); } catch (e) {}
+			sendChat(`Last ${slice.length} packets saved to <font color="#FFD700">bug_reports/${bugFile}</font>`);
 		} catch (e) {
 			console.error(`[${NAME}] Error while writing the bug report:`, e);
 		}
@@ -2865,13 +2873,14 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		_state: () => ({ action, lastSkill, currentClientActionId, charge, hold, aspd, enabled, skills, config, timers: timers.size, learnedSpeed, glyphFactors, chargeCorrection, locks: Object.keys(disabSkill).filter(k => disabSkill[k]) }),
 
 		saveState() {
-			return { cid, model, job, aspd, enabled, showDebug, glyphLog, abnLog, glyphState, partyIds: [...partyIds], partyByPlayer: [...partyByPlayer], petIds: [...petIds] };
+			return { cid, model, job, player, aspd, enabled, showDebug, glyphLog, abnLog, glyphState, partyIds: [...partyIds], partyByPlayer: [...partyByPlayer], petIds: [...petIds] };
 		},
 		loadState(state) {
 			if (!state || state.cid === null || state.cid === undefined) return;
 			cid = state.cid;
 			model = state.model;
 			job = state.job;
+			if (state.player) player = toPlayer(state.player);
 			aspd = state.aspd || 1;
 			glyphState = state.glyphState || {};
 			partyIds = new Set(state.partyIds || []);

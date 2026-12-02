@@ -99,8 +99,10 @@ module.exports = function SkillPrediction(dispatch) {
 		startClass(def, state);
 	}
 
+	// character (name / level / server) for the bug report header
+	const playerOf = (e) => ({ name: e.name, level: e.level, serverId: e.serverId, playerId: e.playerId });
 	dispatch.hook('S_LOGIN', 12, { order: -100 }, (event) => {
-		selectClass({ cid: event.gameId, model: event.templateId, enabled: true });
+		selectClass({ cid: event.gameId, model: event.templateId, enabled: true, player: playerOf(event) });
 	});
 
 	function sendChat(name, msg) {
@@ -208,7 +210,7 @@ module.exports = function SkillPrediction(dispatch) {
 
 	try {
 		const g = dispatch.game && dispatch.game.me;
-		if (g && g.gameId && g.templateId) selectClass({ cid: g.gameId, model: g.templateId, enabled: true });
+		if (g && g.gameId && g.templateId) selectClass({ cid: g.gameId, model: g.templateId, enabled: true, player: playerOf(g) });
 	} catch (e) {}
 
 	return {
@@ -218,7 +220,7 @@ module.exports = function SkillPrediction(dispatch) {
 		loadState(state) {
 			if (!state || !state.me || state.me.cid === null || state.me.cid === undefined) return;
 			const inner = state.inner || {};
-			selectClass({ cid: state.me.cid, model: state.me.model, enabled: inner.enabled !== false, aspd: inner.aspd, glyphState: inner.glyphState });
+			selectClass({ cid: state.me.cid, model: state.me.model, enabled: inner.enabled !== false, aspd: inner.aspd, glyphState: inner.glyphState, player: inner.player });
 			if (active && state.inner) active.inst.loadState(state.inner);
 		},
 		destructor() {
