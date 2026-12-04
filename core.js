@@ -299,7 +299,11 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	const MAX_Z_DEVIATION = 200;
 	const isValidLoc = (loc) => Boolean(loc) && Number.isFinite(loc.x) && Number.isFinite(loc.y) && Number.isFinite(loc.z) &&
 		!(loc.x === 0 && loc.y === 0 && loc.z === 0);
-	const noteRealLoc = (loc) => { if (isValidLoc(loc)) realLoc = { x: loc.x, y: loc.y, z: loc.z }; };
+	let realLocAt = 0;
+	const noteRealLoc = (loc) => { if (isValidLoc(loc)) { realLoc = { x: loc.x, y: loc.y, z: loc.z }; realLocAt = Date.now(); } };
+	// end point of a refused skill: the client position only if it was reported after that skill started, else the skill's start
+	// (log ttb-1796333305334, Lancer: 2nd Backstep refused, the last report was from before the 1st Backstep -> 149 units rubberband)
+	const refusedEndLoc = (a) => (realLoc && realLocAt >= (a.requestedAt || a.startedAt || 0)) ? realLoc : currentLoc(a.start);
 	const isClientMoving = () => Date.now() - lastMoveAt < 350;
 	function sanitizeLoc(loc, context) {
 		if (!realLoc) return isValidLoc(loc) ? { x: loc.x, y: loc.y, z: loc.z } : loc;
@@ -1985,7 +1989,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				if (hold && hold.action === a) hold = null;
 				recordPacket('MOD', 'GHOST PROTECTION: server rejected', { skill: skillLabel(a.skillId) });
 				noteRefusedDuring(a);
-				sendEnd(a.skillId, 2, realLoc || currentLoc(a.start), a.w, a.id);
+				sendEnd(a.skillId, 2, refusedEndLoc(a), a.w, a.id);
 				if (lastSkill === sid) lastSkill = 0;
 			}, 380));
 			return false;
@@ -2004,7 +2008,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		unlock(a.requestId || a.skillId);
 		recordPacket('MOD', 'GHOST PROTECTION: every request was refused', { skill: skillLabel(a.skillId), requests: rt.sent });
 		noteRefusedDuring(a);
-		sendEnd(a.skillId, 2, realLoc || currentLoc(a.start), a.w, a.id);
+		sendEnd(a.skillId, 2, refusedEndLoc(a), a.w, a.id);
 		if (lastSkill === sid) lastSkill = 0;
 		if (CLS.rejected) CLS.rejected(a);
 		return true;

@@ -266,6 +266,25 @@ function setup(api) {
 		queueStart(info, event, wait, 15, 'Skill after the Replenishment chain shown + sent later (server takes it later than the client)');
 		return true;
 	}
+	// Rocket Jump cannot cancel Replenishment (plain or chain): the server ignores it without an answer until Replenishment ended and then
+	// runs the plain Rocket Jump (vanilla sniff SkillReplenishRocketohnemod: requests at ~700-1300 ms ignored, 117901 started right after
+	// the end; with the mod the chain 117930 was shown at once - ghost 5 of 5, ended ~1 s later at its start = rubberband). Shown when our
+	// Replenishment animation ends (as the plain jump), the request waits for the server end (requestDelay).
+	const REPLENISH_END_MARGIN = 50;
+	function holdRocketInReplenish(info, event) {
+		if (groupOf(info.sid) !== 11 || info.name !== 'C_START_SKILL') return false;
+		const a = api.action();
+		if (!a || a.finished || groupOf(a.skillId) !== 15) return false;
+		const wait = Math.max(1, Math.round((a.endAt || Date.now()) - Date.now()) + 1);
+		queueStart(info, event, wait, 15, 'Rocket Jump during Replenishment shown + sent when it ends (the server ignores it before)');
+		return true;
+	}
+	function replenishRequestDelay(sid) {
+		if (groupOf(sid) !== 11) return 0;
+		const sv = api.serverActive();
+		if (!sv || groupOf(sv.id) !== 15) return 0;
+		return Math.max(0, Math.round(sv.at + api.skills.replenishment.duration - api.estimateRtt() + REPLENISH_END_MARGIN - Date.now()));
+	}
 	function rollRequestDelay(sid) {
 		if (groupOf(sid) === 40 || !rollRanOutAt || rollRanOutAt < lastReloadAt) return 0;
 		return Math.max(0, reloadEndsAt + ROLL_END_MARGIN - Date.now());
@@ -566,6 +585,7 @@ function setup(api) {
 				return 'drop';
 			}
 			if (delayAfterArrow(info, event)) return 'drop';
+			if (holdRocketInReplenish(info, event)) return 'drop';
 			if (delayBlastInManaShot(info, event)) return 'drop';
 			if (delayBlastAfterScatterChain(info, event)) return 'drop';
 			if (delayAfterReplenishChain(info, event)) return 'drop';
@@ -656,7 +676,7 @@ function setup(api) {
 		},
 
 		// the predicted roll ran out: the next skill shows at once, its request waits until the server roll ended
-		requestDelay: rollRequestDelay,
+		requestDelay: (sid) => Math.max(rollRequestDelay(sid), replenishRequestDelay(sid)),
 
 		serverStage(event, sid) {
 			if (event.stage === 0) {

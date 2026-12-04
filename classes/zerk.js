@@ -4,18 +4,21 @@
 const DEFAULT_SKILLS = {
 	combo: { name: 'Combo Attack', durations: [1101, 925, 1105, 1825], distance: 0 },
 	block: { name: 'Axe Block' },
-	thunderStrike: { name: 'Thunder Strike', chargeStages: [650, 650, 650], releaseDuration: 1720, distance: 70, vampWindowStart: 450, vampWindowExtra: 200 },
-	flatten: { name: 'Flatten', duration: 3100, chainDuration: 2330, distance: 75 },
+	thunderStrike: { name: 'Thunder Strike', chargeStages: [650, 650, 650], releaseDuration: 1720, distance: 87, vampWindowStart: 450, vampWindowExtra: 200 },
+	// server movement (logs ttb-1796389933057 / ttb-1796390210819, no distance glyphs): Thunder Strike release 87 (lower too), Vampiric
+	// Blow release and chain 87, Flatten and Flatten chain 106 (82-84 when stopped at the target, the client reports that itself)
+	flatten: { name: 'Flatten', duration: 3100, chainDuration: 2330, distance: 106 },
 	dash: { name: 'Dash', duration: 700 },
 	staggeringStrike: { name: 'Staggering Strike', duration: 1266, distance: 80 },
 	mockingShout: { name: 'Mocking Shout', stages: [300, 1050] },
 	fieryRage: { name: 'Fiery Rage', duration: 1415 },
 	triumphantShout: { name: 'Triumphant Shout', duration: 815 },
 	cyclone: { name: 'Cyclone', chargeStages: [650, 650, 650], spinDuration: 370, endDuration: 780, flattenLockExtra: 880, distance: 35 },
-	leapingStrike: { name: 'Leaping Strike', duration: 2250, distance: 100 },
+	// distance: logs ttb-1796389338323 / ttb-1796389745618, the server moves 249-250 units (done by ~740 ms at attack speed 1.19)
+	leapingStrike: { name: 'Leaping Strike', duration: 2250, distance: 250 },
 	unchainedAnger: { name: 'Unchained Anger', stages: [1012, 532] },
 	retaliate: { name: 'Retaliate' },
-	vampiricBlow: { name: 'Vampiric Blow', chargeStages: [780, 780, 780], releaseDuration: 1950, distance: 70 },
+	vampiricBlow: { name: 'Vampiric Blow', chargeStages: [780, 780, 780], releaseDuration: 1950, distance: 87 },
 	fearsomeShout: { name: 'Fearsome Shout', stages: [720, 1400] },
 	lethalStrike: { name: 'Lethal Strike', chargeStages: [770, 770, 770], releaseDuration: 1550, distance: 170, chainDuration: 550, unchainDuration: 680, vampWindowStart: 500 },
 	tenacity: { name: 'Tenacity', stages: [500, 690] },
@@ -914,7 +917,11 @@ module.exports = {
 
 	MEASURED_UPDATES: [
 		{ key: 'evasiveSmashRoll', prop: 'duration', old: [970], value: 995 },
-		{ key: 'evasiveRoll', prop: 'duration', old: [880], value: 1005 }
+		{ key: 'evasiveRoll', prop: 'duration', old: [880], value: 1005 },
+		{ key: 'leapingStrike', prop: 'distance', old: [100], value: 250 },
+		{ key: 'thunderStrike', prop: 'distance', old: [70], value: 87 },
+		{ key: 'vampiricBlow', prop: 'distance', old: [70], value: 87 },
+		{ key: 'flatten', prop: 'distance', old: [75], value: 106 }
 	],
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
