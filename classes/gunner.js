@@ -548,13 +548,12 @@ function setup(api) {
 	}
 	api.tryHook('S_PLAYER_CHANGE_STAMINA', 1, (event) => { if (api.enabled()) stamina = event.current; });
 
+	// a no-timeline skill (Recall) does not end the running animation at the press: the server refuses it often (Recall without the
+	// HB out: @36 + S_CANNOT_START_SKILL, the animation runs on - bug report 2026-12-04); if the server does end the action for it, its
+	// S_ACTION_END is mirrored by the core
 	api.tryHook('C_NOTIMELINE_SKILL', 3, (event) => {
 		if (!api.predicting()) return;
-		const sid = getSkillId(event.skill);
-		const a = running();
-		if (a && groupOf(a.skillId) !== 22) api.finishPrevious(sid, 4, event.loc);
-		api.setLastSkill(sid, event);
-		manaHeld = false;
+		api.setLastSkill(getSkillId(event.skill), event);
 	});
 
 	api.hook('C_CANCEL_SKILL', 3, { order: -10 }, (event) => {
