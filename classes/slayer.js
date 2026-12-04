@@ -143,6 +143,11 @@ function setup(api) {
 	let ultUntil = 0;
 	let heldDB = null;
 	let held = null;
+	// a held request that reaches the server just before the end of the previous skill is ignored without an answer (115 client bug
+	// report 2026-12-04: Whirlwind sent 78 ms before the Overhand Strike end arrived -> no server stage, ghost) -> once that end comes,
+	// it is sent once more if the server has not started it
+	const END_REPEAT_WAIT = 30;
+	let endRepeat = null;
 	const mismatch = new Set();
 
 	function realServerSkill() {
@@ -322,13 +327,28 @@ function setup(api) {
 	}
 
 	// sends the request that was held until the server is free
-	function sendHeld() {
+	function sendHeld(atServerEnd) {
 		const h = held;
 		if (!h) return;
 		held = null;
 		api.clearTimeout(h.timer);
 		api.recordPacket('MOD->S', h.name + ' [held skill sent]', { skill: api.skillLabel(getSkillId(h.event.skill)) });
 		api.dispatch.toServer(h.name, h.version, h.event);
+		const sv = api.serverActive();
+		endRepeat = !atServerEnd && sv ? { name: h.name, version: h.version, event: h.event, g: groupOf(getSkillId(h.event.skill)), srcGroup: groupOf(sv.id), sentAt: Date.now() } : null;
+	}
+	function checkEndRepeat(sid) {
+		const r = endRepeat;
+		if (!r || groupOf(sid) !== r.srcGroup) return;
+		endRepeat = null;
+		if (Date.now() - r.sentAt > api.estimateRtt() + 80) return;
+		api.setTimeout(() => {
+			if (!api.predicting() || api.serverAckAt(r.g) >= r.sentAt) return;
+			const a = api.action();
+			if (!a || a.finished || groupOf(a.requestId || a.skillId) !== r.g) return;
+			api.recordPacket('MOD->S', r.name + ' [sent again: it reached the server before the end of the previous skill]', { skill: api.skillLabel(getSkillId(r.event.skill)) });
+			api.sendRetry(r.name, r.version, r.event);
+		}, END_REPEAT_WAIT);
 	}
 	function canInterrupt(g, sid, srcGroup) {
 		if (g === 4 || g === 10) return true;
@@ -485,8 +505,9 @@ function setup(api) {
 			return undefined;
 		},
 		serverEnd(event, sid) {
+			checkEndRepeat(sid);
 			if (at(sid, 14) && heldDB) sendHeldDB();
-			if (held) sendHeld();
+			if (held) sendHeld(true);
 			if (mismatch.has(event.id)) {
 				mismatch.delete(event.id);
 				const a = running();
@@ -523,6 +544,7 @@ function setup(api) {
 			heldDB = null;
 			if (held) api.clearTimeout(held.timer);
 			held = null;
+			endRepeat = null;
 			mismatch.clear();
 		},
 		bugState() {
