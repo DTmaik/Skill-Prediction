@@ -626,7 +626,31 @@ function setup(api) {
 			blockFrom[bp.sv.id] = len > 0 ? Math.min(t + 60, len - 50) : t + 60;
 			api.recordPacket('MOD', 'LEARNED: block refused this early in the skill', { skill: api.skillLabel(bp.sv.id), from: t + 60 });
 		}
+		resendRefusedBlock(bp);
 	});
+
+	// a refused block tap: the client already ended the skill, the server plays it to its end and every next skill waits behind it
+	// (sniff log ttb-1796508866266: block in a chained Wallop refused, then ~3 s of held and lost skills) - the block is tapped once
+	// more at the learned point (only a held back press: a tap sent at once gets the core tap resend, a held key the core press retry)
+	function resendRefusedBlock(bp) {
+		if (!bp.held || bp.resent || !bp.ev || pressHeld || (api.hold() && groupOf(api.hold().skillId) === 2)) return;
+		const sameSkill = () => { const sv = api.serverActive(); return Boolean(sv && sv.id === bp.sv.id && svStart(sv) === bp.sv.at); };
+		if (!sameSkill()) return;
+		bp.resent = true;
+		const wait = Math.min(Math.max(0, blockWaitFor(serverSkillInfo())), BLOCK_WAIT_MAX);
+		const now = Date.now();
+		const p = pressHeld = { down: Object.assign(api.copyEvent(bp.ev), { press: true }), up: Object.assign(api.copyEvent(bp.ev), { press: false }),
+			at: now, upAt: now + 30, sentAt: 0, plannedAt: now + wait };
+		api.setTimeout(() => {
+			if (pressHeld !== p) return;
+			if (lastBlockPress !== bp || serverBlockAt >= bp.at || !sameSkill()) { pressHeld = null; return; }
+			p.sentAt = Date.now();
+			lastBlockPress = { at: p.sentAt, sentAt: p.sentAt, sv: serverSkillInfo(), ev: bp.ev, held: true, resent: true };
+			api.recordPacket('MOD->S', 'C_PRESS_SKILL [refused block tapped again]', { skill: api.skillLabel(bp.sv.id), wait: Math.round(wait) });
+			api.dispatch.toServer('C_PRESS_SKILL', 4, p.down);
+			api.setTimeout(() => sendPressUp(p), 30);
+		}, wait);
+	}
 
 	const cls = {
 		skillSpeed(sid) {
@@ -852,12 +876,13 @@ function setup(api) {
 
 			const wait = Math.min(blockWaitFor(svInfo), BLOCK_WAIT_MAX);
 			if (wait > lag) lag = wait;
-			lastBlockPress = { at: Date.now(), sentAt: Date.now(), sv: svInfo };
+			lastBlockPress = { at: Date.now(), sentAt: Date.now(), sv: svInfo, ev: api.copyEvent(event) };
 			if (lag > LAG_HOLD_MIN && !api.isLocked(sid)) {
 				api.startHold(Object.assign({}, info.fam, { pressRetry: null }), event);
 				const p = pressHeld = { down: api.copyEvent(event), up: null, at: Date.now(), upAt: 0, sentAt: 0, plannedAt: Date.now() + lag };
 				api.recordPacket('MOD', 'Block held back (server runs behind our animation)', { delay: Math.round(lag) });
 				const bp = lastBlockPress;
+				bp.held = true;
 				api.setTimeout(() => {
 					if (pressHeld !== p) return;
 					p.sentAt = Date.now();
