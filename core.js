@@ -736,9 +736,24 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	}
 
 	const rttSamples = [];
+	let rttLow = [];
 	// Soaria
+	// a sample below half the median of the stored ones is held back: alone it is a server answer to an older request (Burst Fire
+	// spam: ~5 ms, the estimate fell to it and retry copies went out too early), three in a row are a real ping drop and are taken
 	function noteRtt(ms) {
 		if (!(ms > 0 && ms < 2000)) return;
+		if (rttSamples.length >= 3) {
+			const sorted = rttSamples.slice().sort((a, b) => a - b);
+			if (ms < sorted[Math.floor(sorted.length / 2)] / 2) {
+				rttLow.push(ms);
+				if (rttLow.length < 3) return;
+				rttSamples.push(...rttLow);
+				rttLow = [];
+				while (rttSamples.length > 10) rttSamples.shift();
+				return;
+			}
+		}
+		rttLow = [];
 		rttSamples.push(ms);
 		if (rttSamples.length > 10) rttSamples.shift();
 	}
