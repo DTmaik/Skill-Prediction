@@ -615,8 +615,11 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 		animMoving = { skillId, moving: Boolean(event.moving) };
 		const id = sendStage(skillId, 0, speed, start, w, true, opts.moving, opts.effectScale);
+		// the same group again shortly after: the next server stage may still answer the older request (bug report 2026-12-05: Burst
+		// Fire spam, server stages 0-12 ms after our request, the RTT went to ~5 ms and every retry copy went out before the answer)
+		const rttUnsure = Boolean(action && groupOf(action.skillId) === groupOf(skillId) && Date.now() - action.requestedAt < 1000);
 		const a = {
-			skillId, id, start, w, speed, baseSpeed, finished: false, timers: [], endTimer: null,
+			skillId, id, start, w, speed, baseSpeed, finished: false, timers: [], endTimer: null, rttUnsure,
 			requestedAt: Date.now(), startedAt: Date.now(), dest: null, requestId: opts.requestId || skillId,
 			normDuration: opts.duration * factor, endType: opts.endType || 0, onEnd: opts.onEnd, endLoc: opts.endLoc
 		};
@@ -1051,7 +1054,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		const holding = holdMs > 0;
 		const isRelease = fam && fam.mode === 'charge' && (fam.releaseSubs || [10, 11, 12]).includes(subOf(sid));
 		const retryMode = isRelease ? (fam && fam.releaseRetry) : (fo && fo.retry !== undefined ? fo.retry : RETRY_DELAYS);
-		if (player && fam && fam.mode !== 'passthrough' && (retryMode === 'confirm' || retryMode === 'track')) trackRequest(name, version, event, allowRetry && retryMode === 'confirm', holding ? holdMs : 0);
+		if (player && fam && fam.mode !== 'passthrough' && (retryMode === 'confirm' || retryMode === 'track')) trackRequest(name, version, event, allowRetry && retryMode === 'confirm', holding ? holdMs : 0, !(fo && fo.silentCopy === false));
 		const retry = fo && fo.retry !== undefined ? fo.retry : RETRY_DELAYS;
 		if (!holding && allowRetry && player && fam && !isRelease && Array.isArray(retry) && retry.length) scheduleRetries(name, version, event, retry);
 		if (!holding && allowRetry && player && isRelease && Array.isArray(fam.releaseRetry)) scheduleReleaseRetries(name, version, event, fam);
@@ -1093,11 +1096,13 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	let req = null;
 	// delay: the request is held back that long first, the resend counts from when it really goes out
-	function trackRequest(name, version, event, resend, delay = 0) {
+	// silentCopy false: no copy when the server just has not answered yet (only after a refusal) - for skills the server restarts on a
+	// second request (Arcane Barrage: two real balls, the second one ends later and puts AB on cooldown)
+	function trackRequest(name, version, event, resend, delay = 0, silentCopy = true) {
 		const sid = getSkillId(event.skill);
 		const r = { group: groupOf(sid), sid, at: Date.now() + delay, copy: resend ? { name, version, event: copyEvent(event) } : null, retries: 0, copies: 0, rejects: 0, confirmed: false };
 		req = r;
-		if (resend) setTimeout(() => { if (r.retries === 0) resendRequest(r); }, delay + estimateRtt() + 80);
+		if (resend && silentCopy) setTimeout(() => { if (r.retries === 0) resendRequest(r); }, delay + estimateRtt() + 80);
 		return r;
 	}
 	// Soaria
@@ -1811,7 +1816,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				return useClientLocForPassthrough(event) ? true : undefined;
 			}
 			if ((serverStageAt.get(event.id) || 0) >= (action ? action.requestedAt : Infinity)) serverSpeedCheck(event, sid);
-			if (event.stage === 0 && action && action.skillId === sid && !action.rttNoted) { action.rttNoted = true; noteRtt(Date.now() - action.requestedAt); }
+			if (event.stage === 0 && action && action.skillId === sid && !action.rttNoted) { action.rttNoted = true; if (!action.rttUnsure) noteRtt(Date.now() - action.requestedAt); }
 			checkServerDistance(event, sid);
 			return false;
 		}

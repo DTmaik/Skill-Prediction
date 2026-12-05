@@ -48,8 +48,9 @@ const FAMILIES = {
 	5: { key: 'burstFire', mode: 'simple', subs: [0], serverSubs: [1], retry: 'track' },
 	6: Object.assign({ key: 'timeBomb', mode: 'simple', subs: [1, 2], fixedSpeed: true }, BASE),
 
+	// silentCopy false: a copy that reaches the server while AB runs restarts it - a second real ball (bug report 2026-12-05)
 	7: Object.assign({ key: 'arcaneBarrage', keys: { 3: 'arcaneBarrageDetonate', 4: 'arcaneBarrageDetonate', 33: 'arcaneBarrageDetonate' }, mode: 'simple',
-		subs: [1, 2, 31, 32, 3, 4, 33], bySub: { 1: { fixedSpeed: true }, 2: { fixedSpeed: true }, 31: { fixedSpeed: true }, 32: { fixedSpeed: true } } }, BASE),
+		silentCopy: false, subs: [1, 2, 31, 32, 3, 4, 33], bySub: { 1: { fixedSpeed: true }, 2: { fixedSpeed: true }, 31: { fixedSpeed: true }, 32: { fixedSpeed: true } } }, BASE),
 
 	9: { key: 'manaMissiles', keys: { 10: 'manaMissilesWeak' }, mode: 'charge', subs: [0], releaseSubs: [10, 11], chargeMargin: 40, anchorToServer: true,
 		pressRetry: [200, 400, 600, 800, 1000, 1200, 1400], releaseRetry: 'confirm', retry: false, selfLock: 300 },
