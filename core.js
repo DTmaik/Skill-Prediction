@@ -1886,6 +1886,12 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			}
 			return false;
 		}
+		// a release end while the key is still held answers an older press (Lancer log: block press + release, then pressed and held again
+		// 20 ms later - the server ended the first block and started the held one, mirroring the end left the character idle)
+		if (hold && hold.skillId === sid && action === hold.action && !action.finished && event.type === (familyDef(sid) || {}).releaseEndType) {
+			recordPacket('S->C', 'S_ACTION_END [BLOCKED: release of an older press, key still held]', { skill: skillLabel(sid), type: event.type });
+			return false;
+		}
 
 		if (passthroughIds.has(event.id)) passthroughIds.delete(event.id);
 		if (event.id === currentClientActionId) {
