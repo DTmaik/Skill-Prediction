@@ -302,7 +302,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	let realLocAt = 0;
 	const noteRealLoc = (loc) => { if (isValidLoc(loc)) { realLoc = { x: loc.x, y: loc.y, z: loc.z }; realLocAt = Date.now(); } };
 	// end point of a refused skill: the client position only if it was reported after that skill started, else the skill's start
-	// (log ttb-1796333305334, Lancer: 2nd Backstep refused, the last report was from before the 1st Backstep -> 149 units rubberband)
+	// (e.g. Lancer: 2nd Backstep refused, the last report was from before the 1st Backstep -> 149 units rubberband)
 	const refusedEndLoc = (a) => (realLoc && realLocAt >= (a.requestedAt || a.startedAt || 0)) ? realLoc : currentLoc(a.start);
 	const isClientMoving = () => Date.now() - lastMoveAt < 350;
 	function sanitizeLoc(loc, context) {
@@ -511,7 +511,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		dispatch.toServer(name, version, data);
 	}
 	// a fresh request of the same skill: copies of an older request are answered within about one ping - anything older is stale
-	// (bug report: a late retry copy got accepted, its entry stayed, and 1.1 s later the real refusal of the next roll was hidden as
+	// (a late retry copy got accepted, its entry stayed, and 1.1 s later the real refusal of the next roll was hidden as
 	// its echo - no retry, no ghost protection)
 	function dropStaleEchoes(sid) {
 		const list = retryEchoes[sid];
@@ -615,7 +615,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 		animMoving = { skillId, moving: Boolean(event.moving) };
 		const id = sendStage(skillId, 0, speed, start, w, true, opts.moving, opts.effectScale);
-		// the same group again shortly after: the next server stage may still answer the older request (bug report 2026-12-05: Burst
+		// the same group again shortly after: the next server stage may still answer the older request (Burst
 		// Fire spam, server stages 0-12 ms after our request, the RTT went to ~5 ms and every retry copy went out before the answer)
 		const rttUnsure = Boolean(action && groupOf(action.skillId) === groupOf(skillId) && Date.now() - action.requestedAt < 1000);
 		const a = {
@@ -1267,7 +1267,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		}
 	}
 	// a charge / hold key pressed while the server still played another skill: all press retries can fall into that skill and are ignored
-	// (Berserker bug report: Thunder Strike pressed during Flatten #30, released after 1 s -> only the stage 0 shot). When the server ends that
+	// (e.g. Berserker: Thunder Strike pressed during Flatten #30, released after 1 s -> only the stage 0 shot). When the server ends that
 	// skill and has not started ours, the press goes out once more.
 	let pressResentFor = null;
 	function resendPressAfterServerEnd(endedSid) {
@@ -1385,7 +1385,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		c.serverLast = now;
 		// compare without the safety margin, else the learned factor ends up too fast and eats the margin
 		const expected = (chargeStageTime(c.stages[stageIdx] || 0, c) - (c.margin || 0)) / chargeCorrection;
-		// 115 client (Sorcerer log 2026-11-21): the first server stage is often shorter (422-431 instead of 445-451 at attack speed
+		// 115 client (Sorcerer): the first server stage is often shorter (422-431 instead of 445-451 at attack speed
 		// 2.22), so stage 1 flipped the factor to 0.95, stage 2 back to 1.01, and the next charge ran 1 % slow. Only full stages count.
 		if (expected > 50 && measured > 50 && !(P115 && event.stage < 2)) {
 			const corr = Math.round((measured / expected) * 100) / 100;
@@ -1457,7 +1457,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	// DTmaik
 	// a resent tap whose release is not out yet: a new skill request sends the release first, else the new skill reaches the server
-	// while the resent press holds the block and is ignored (Berserker bug report: block tap in Evasive Smash, then Staggering Strike = ghost)
+	// while the resent press holds the block and is ignored (e.g. Berserker: block tap in Evasive Smash, then Staggering Strike = ghost)
 	let tapUpPending = null;
 	function scheduleTapResend(sid, h, upEvent) {
 		const wait = (Number(config.GLOBAL_LATENCY) || 100) + 60;
@@ -1571,7 +1571,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	const heldRequests = [];
 
-	// zerk bug report "delay" / log ttb-1795808895929 (Flatten after Raze): a skill shown at the key press with only its request held
+	// Flatten after Raze and similar: a skill shown at the key press with only its request held
 	// runs ahead of the server - its hits came 60-90 ms late for the animation. For classes that want it (showHeldWhenSent) the
 	// previous skill keeps playing and the held skill is shown and sent together when the server takes it.
 	let delayedStart = null;

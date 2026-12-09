@@ -17,7 +17,7 @@ module.exports = function startBossSync(dispatch, isOn) {
 	tryHook('S_LOAD_TOPO', 3, () => { mobs.clear(); });
 	tryHook('S_SPAWN_NPC', 11, (e) => { if (isMob(e)) mobs.add(String(e.gameId)); else mobs.delete(String(e.gameId)); });
 	tryHook('S_DESPAWN_NPC', 3, (e) => { mobs.delete(String(e.gameId)); });
-	// a boss that spawned before the mod was (re)loaded is only known by its HP bar (log ttb-1795519479802: no spawn, 16 action ends)
+	// a boss that spawned before the mod was (re)loaded is only known by its HP bar (no spawn packet)
 	tryHook('S_BOSS_GAGE_INFO', 3, (e) => { if (e.id) mobs.add(String(e.id)); });
 	tryHook('S_ACTION_END', 5, (e) => {
 		if (!e.loc || !mobs.has(String(e.gameId)) || !isOn()) return;

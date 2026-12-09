@@ -286,7 +286,7 @@ function setup(api) {
 		a.dest = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
 		const travel = Math.hypot(event.loc.x - a.start.x, event.loc.y - a.start.y);
 
-		// 115 client log (slayer, 2026-11-22): the server dash runs ~travel/434*970 + 13-30 ms (travel 102-111: 250-272 ms). With the 500 ms
+		// 115 client: the server dash runs ~travel/434*970 + 13-30 ms (travel 102-111: 250-272 ms). With the 500 ms
 		// fallback our Charging Slash always ended only with the server end (a ping late, next skill ~96 ms later) - now just after it.
 		a.normDuration = Math.max(d.minDuration || 0, (travel / d.distance) * d.duration) + (P115 ? CHARGE_END_P115 : CHARGE_END_FALLBACK);
 		let ms = a.normDuration / (a.speed || 1);
