@@ -48,7 +48,7 @@ const FAMILIES = {
 	5: { key: 'burstFire', mode: 'simple', subs: [0], serverSubs: [1], retry: 'track' },
 	6: Object.assign({ key: 'timeBomb', mode: 'simple', subs: [1, 2], fixedSpeed: true }, BASE),
 
-	// silentCopy false: a copy that reaches the server while AB runs restarts it - a second real ball (bug report 2026-12-05)
+	// silentCopy false: a copy that reaches the server while AB runs restarts it - a second real ball
 	7: Object.assign({ key: 'arcaneBarrage', keys: { 3: 'arcaneBarrageDetonate', 4: 'arcaneBarrageDetonate', 33: 'arcaneBarrageDetonate' }, mode: 'simple',
 		silentCopy: false, subs: [1, 2, 31, 32, 3, 4, 33], bySub: { 1: { fixedSpeed: true }, 2: { fixedSpeed: true }, 31: { fixedSpeed: true }, 32: { fixedSpeed: true } } }, BASE),
 
@@ -60,7 +60,7 @@ const FAMILIES = {
 		chains: [{ from: [40], sub: 31, base: true, durationKey: 'superDuration', distanceKey: 'superDistance' },
 			{ from: chainFrom(11).filter(g => g !== 40), sub: 30, base: true, durationKey: 'duration', distanceKey: 'chainDistance' }] }, BASE),
 	13: Object.assign({ key: 'baldersVengeance', mode: 'simple', subs: [1, 2, 30], chains: CHAIN(13), chainOnSubs: [1, 2], fixedSpeed: true }, BASE),
-	// not out of Time Bomb (6): the server runs the plain 150901/150902 there (vanilla sniff 2026-11-26: 3 of 3, plus 4 with the mod)
+	// not out of Time Bomb (6): the server runs the plain 150901/150902 there (every time, with and without the mod)
 	15: Object.assign({ key: 'replenishment', mode: 'simple', subs: [1, 2, 30], chains: [{ from: chainFrom(15).filter(g => g !== 6), sub: 30, base: true }],
 		chainOnSubs: [1, 2], fixedSpeed: true }, BASE),
 	18: Object.assign({ key: 'dispenser', mode: 'simple', subs: [1, 2], fixedSpeed: true }, BASE),
@@ -199,7 +199,7 @@ function setup(api) {
 	}
 	// the request a queueStart sent: the client asks for it again right when our previous animation ends (its own key press, queued
 	// during that animation), 1 ms after we sent it. That copy reached the server and started the skill a second time - Burst Fire after
-	// the Replenishment chain (115 client bug report 2026-11-26): the server ended its windup and started it again, our windup was ended
+	// the Replenishment chain (115 client): the server ended its windup and started it again, our windup was ended
 	// with it, the client fired at once and every shot was refused for ~870 ms (ghost shots).
 	let queuedSent = null;
 	const QUEUED_ECHO_MS = 100;
@@ -218,7 +218,7 @@ function setup(api) {
 		}, wait);
 	}
 	// Blast during the Mana Missiles shot (96010/96011): the client allows it ~512 ms into its animation, the server refused it there and
-	// took it from ~610 ms on (sniff logs: refused at 512, accepted at 609/611/677). Without the mod the client animation starts 1 RTT late,
+	// took it from ~610 ms on (refused at 512, accepted at 609/611/677). Without the mod the client animation starts 1 RTT late,
 	// which hides this; with the mod Blast reached the server too early (refused, retried ~165 ms later). Blast is shown + sent at that point.
 	const MANA_SHOT_BLAST_FROM = 605;
 	const NEXT_CAST_EARLY = 150;
@@ -231,11 +231,11 @@ function setup(api) {
 		queueStart(info, event, wait, 9, 'Blast during the Mana Missiles shot shown + sent later (server allows it later than the client)');
 		return true;
 	}
-	// 115 client log (gunner.log): Blast right after the Scattershot chain (36130) reached the server at ~1115 (attack speed 1.0) - the
+	// 115 client: Blast right after the Scattershot chain (36130) reached the server at ~1115 (attack speed 1.0) - the
 	// point the client allows it - and the server took it there only half of the time (refused at 1096 / 1114 / 1114 / 1115, accepted at
 	// 1115 / 1116): refused, retried ~155 ms later, our Blast shown 150 ms early. Now shown + sent so it arrives from 1130 on.
 	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
-	// we show the chain (+30), but the server runs the plain skill of that group: nothing to wait for (bug report 2026-11-26: Time Bomb ->
+	// we show the chain (+30), but the server runs the plain skill of that group: nothing to wait for (Time Bomb ->
 	// Replenishment shown as the chain 150930, the server ran 150902 both times and took Burst Fire at once - held 263 ms for nothing,
 	// Burst Fire no longer cancelled the Replenishment animation)
 	const serverRunsPlain = (g) => { const sv = api.serverActive(); return Boolean(sv && groupOf(sv.id) === g && subOf(sv.id) !== 30); };
@@ -268,7 +268,7 @@ function setup(api) {
 		return true;
 	}
 	// Rocket Jump cannot cancel Replenishment (plain or chain): the server ignores it without an answer until Replenishment ended and then
-	// runs the plain Rocket Jump (vanilla sniff SkillReplenishRocketohnemod: requests at ~700-1300 ms ignored, 117901 started right after
+	// runs the plain Rocket Jump (without the mod: requests at ~700-1300 ms ignored, 117901 started right after
 	// the end; with the mod the chain 117930 was shown at once - ghost 5 of 5, ended ~1 s later at its start = rubberband). Shown when our
 	// Replenishment animation ends (as the plain jump), the request waits for the server end (requestDelay).
 	const REPLENISH_END_MARGIN = 50;
@@ -550,7 +550,7 @@ function setup(api) {
 	api.tryHook('S_PLAYER_CHANGE_STAMINA', 1, (event) => { if (api.enabled()) stamina = event.current; });
 
 	// a no-timeline skill (Recall) does not end the running animation at the press: the server refuses it often (Recall without the
-	// HB out: @36 + S_CANNOT_START_SKILL, the animation runs on - bug report 2026-12-04); if the server does end the action for it, its
+	// HB out: @36 + S_CANNOT_START_SKILL, the animation runs on); if the server does end the action for it, its
 	// S_ACTION_END is mirrored by the core
 	api.tryHook('C_NOTIMELINE_SKILL', 3, (event) => {
 		if (!api.predicting()) return;

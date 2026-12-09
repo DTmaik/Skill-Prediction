@@ -5,7 +5,7 @@ const DEFAULT_SKILLS = {
 	combo: { name: 'Combo Attack', durations: [1101, 925, 1105, 1825], distance: 0 },
 	block: { name: 'Axe Block' },
 	thunderStrike: { name: 'Thunder Strike', chargeStages: [650, 650, 650], releaseDuration: 1720, distance: 87, vampWindowStart: 450, vampWindowExtra: 200 },
-	// server movement (logs ttb-1796389933057 / ttb-1796390210819, no distance glyphs): Thunder Strike release 87 (lower too), Vampiric
+	// server movement (no distance glyphs): Thunder Strike release 87 (lower too), Vampiric
 	// Blow release and chain 87, Flatten and Flatten chain 106 (82-84 when stopped at the target, the client reports that itself)
 	flatten: { name: 'Flatten', duration: 3100, chainDuration: 2330, distance: 106 },
 	dash: { name: 'Dash', duration: 700 },
@@ -14,7 +14,7 @@ const DEFAULT_SKILLS = {
 	fieryRage: { name: 'Fiery Rage', duration: 1415 },
 	triumphantShout: { name: 'Triumphant Shout', duration: 815 },
 	cyclone: { name: 'Cyclone', chargeStages: [650, 650, 650], spinDuration: 370, endDuration: 780, flattenLockExtra: 880, distance: 35 },
-	// distance: logs ttb-1796389338323 / ttb-1796389745618, the server moves 249-250 units (done by ~740 ms at attack speed 1.19)
+	// distance: the server moves 249-250 units (done by ~740 ms at attack speed 1.19)
 	leapingStrike: { name: 'Leaping Strike', duration: 2250, distance: 250 },
 	unchainedAnger: { name: 'Unchained Anger', stages: [1012, 532] },
 	retaliate: { name: 'Retaliate' },
@@ -43,7 +43,7 @@ const CHARGE = { mode: 'charge', subs: [0], releaseSubs: [10, 11, 12, 13], relea
 	pressRetry: [50, 100, 150, 200], releaseRetry: [40, 80, 120, 160], retry: false, selfLock: 0 };
 
 const RAZE_AFTER_VAMP_MIN = 700;
-// P31 bug report 2026-11-26 "delay" + sniff zerk_flatten: the server ignores Flatten after Raze before ~500 ms (attack speed 1.0)
+// the server ignores Flatten after Raze before ~500 ms (attack speed 1.0)
 // after its own Raze start (ignored at 169 / 252 / 308, accepted at 500 / 603 / 693). When SP runs ahead of the server (held Raze
 // request, slower server) the chain was sent too early, the server stayed in Raze and only the client's own new press ~450 ms later
 // got Flatten through - SP ran ~550 ms ahead of the server from there on.
@@ -320,14 +320,14 @@ function setup(api) {
 			distance: 0,
 			stages,
 
-			// every spin moves the character about 33 units along the start direction (server stages without position reports, log
-			// ttb-1795553653467). Stage n = last client position report + the spins since that report: putting every spin at the last
+			// every spin moves the character about 33 units along the start direction (server stages without position reports).
+			// Stage n = last client position report + the spins since that report: putting every spin at the last
 			// report (which lags one spin while moving freely) pulled the character back about 33 units again and again (stutter),
 			// marching from the start only (as before) ran up to 210 units ahead while a boss held the character and the client
-			// snapped to it, into the boss (log ttb-1795309197604). Held by a boss the client reports its spot after each spin, so
+			// snapped to it, into the boss. Held by a boss the client reports its spot after each spin, so
 			// the next spin is at most one step ahead.
 			stageLoc: spinLoc,
-			// the end stays where the server ends it: last spin + about 1.4 steps (50 units, log ttb-1795555068598) - it was the start
+			// the end stays where the server ends it: last spin + about 1.4 steps (50 units) - it was the start
 			// (no client report while moving freely), 184 units behind the server end
 			endLoc: () => spinLoc(n - 1 + CYCLONE_END_STEPS, startLoc, event.w),
 			onStage: (st) => {
@@ -390,7 +390,7 @@ function setup(api) {
 	api.tryHook('S_LOAD_TOPO', 3, () => { positions.clear(); npcActs.clear(); });
 	// bosses move mostly through their skills and rarely send S_NPC_LOCATION: the movement is in the S_ACTION_STAGE animSeq (distance
 	// along w) or, when that is empty, only in the game data -> learned per skill stage from its S_ACTION_STAGE to the next stage / the
-	// S_ACTION_END (logs ttb-1795291238947: boss skill 1108 walks 458 units in 3.4 s; ttb-1795291454813: skill 1104 walks 338 units in
+	// S_ACTION_END (e.g. boss skill 1108 walks 458 units in 3.4 s, skill 1104 walks 338 units in
 	// its stage 1, along the new w of that stage - both with an empty animSeq). Not learned yet: position uncertain.
 	const npcActs = new Map(), npcMoves = new Map();
 	const npcSkillKey = (e) => { const sk = e.skill || {}; return String(e.templateId) + ':' + String(sk.huntingZoneId || 0) + ':' + String(sk.id !== undefined ? sk.id : sk); };
@@ -539,7 +539,7 @@ function setup(api) {
 			const elapsed = Date.now() - a.startedAt;
 			// a server dash with a target: the client dashes again from here at its own speed and sends the hit (311001) itself when it
 			// is close, which ends this dash. Ending it at the server time cut the client dash short in front of the target, no hit
-			// (log ttb-1795318248237: we had no target at 496 units, the server took the dummy, our end came 70 ms before the hit point).
+			// (e.g. no target of our own at 496 units, the server took the dummy: our end came 70 ms before the hit point).
 			const d = api.skills.overwhelm;
 			const ms = target ? elapsed + (travel / d.dashDistance) * d.dashDuration : travel * SERVER_DASH_MS_PER_UNIT;
 			api.scheduleActionEnd(a, Math.max(elapsed + 50, ms));
@@ -549,7 +549,7 @@ function setup(api) {
 	});
 
 	let pendingSmash = null, smashTimer = null;
-	// 115 client logs: the server refuses a block in the Flatten chain (4:30) before ~1770 ms (attack speed 1.0) after its own start
+	// 115 client: the server refuses a block in the Flatten chain (4:30) before ~1770 ms (attack speed 1.0) after its own start
 	// (refused at 1504 / 1672 / 1731-1739, accepted from 1733-1769). SP used to show the block anyway, ended Flatten and predicted
 	// the next skill while the server was still in Flatten = ghost (Tackle / Overwhelm). An early block is now held until the server
 	// takes it; a skill pressed meanwhile is sent right after the block (same order as the player pressed them).
@@ -562,7 +562,7 @@ function setup(api) {
 		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
 		return Math.max(0, (FLATTEN_BLOCK_FROM - arrive) / speed);
 	}
-	// 115 client log (rotation.log 10.5 s): a block during the Evasive Smash roll (24:0) is refused by the server until the roll is over
+	// 115 client: a block during the Evasive Smash roll (24:0) is refused by the server until the roll is over
 	// (refused at ~776 / 835 of 995). SP showed the block ~170 ms early and only the tap resend got it through. The block is now held
 	// until the server roll ends (timed to arrive then, or at the latest when the server roll end comes in).
 	function rollBlockWait() {
@@ -577,7 +577,7 @@ function setup(api) {
 		const roll = Number(api.skills.evasiveSmashRoll && api.skills.evasiveSmashRoll.duration) || 995;
 		return Math.max(0, (roll + ROLL_BLOCK_EXTRA - arrive) / speed);
 	}
-	// log ttb-1795441158391 (P31 client): the server refuses a block in the Cyclone release (10:10-13) until ~320 ms (attack speed 1.0)
+	// P31 client: the server refuses a block in the Cyclone release (10:10-13) until ~320 ms (attack speed 1.0)
 	// after its own start (refused at 306, accepted at 331). SP showed the block, ended Cyclone and predicted the Thunder Strike pressed
 	// next while the server was still spinning: the server ignored it = ghost Thunder Strike ("skill cancelled"). Held like the others.
 	function cycloneBlockWait() {
@@ -653,7 +653,7 @@ function setup(api) {
 				return 'drop';
 			}
 			if (g !== 10 && fakeCycloneSlow) removeCycloneSlow();
-			// bug report "es ghost": the client starts the Evasive Smash hit by itself when the server grants it (S_GRANT_SKILL 24:13),
+			// the client starts the Evasive Smash hit by itself when the server grants it (S_GRANT_SKILL 24:13),
 			// here 9 ms after a block press. The block reached the server first and the server ignored the hit during it, while SP had
 			// ended the block and shown the hit = ghost. Not predicted while our block is held: the server decides.
 			if (at(sid, 24, 10, 11, 12, 13) && blockHeld && runningIs(2)) {
@@ -696,7 +696,7 @@ function setup(api) {
 		// 115 client logs: the Thunder Strike release runs 25 % faster while abnormality 24170 (Raze glyph buff, consumed by the
 		// release) is active - server speed 1.986 / 1.486 at attack speed 1.589 / 1.189, and 1.0x without it. Without this SP learned
 		// the 1.25 after two releases and then also used it without the buff (release ended too early, block refused).
-		// P31 the same (sniff zerk_flatten: 2.25 / 1.667 / 1.986 with the buff, 1.8 / 1.333 without; bug report "delay": SP used the
+		// P31 the same (2.25 / 1.667 / 1.986 with the buff, 1.8 / 1.333 without; SP used the
 		// learned 2.25 without the buff, Vampiric Blow went out ~170 ms too early and the server took only the resend).
 		skillSpeed(sid) {
 			if (at(sid, 3, 10, 11, 12, 13) && api.hasAbnormal(ABN_TS_RAZE_GLYPH)) return 1.25;
@@ -720,7 +720,7 @@ function setup(api) {
 			if (wait > 0) reqSendAt[g] = Date.now() + wait;
 			return wait;
 		},
-		// log ttb-1795808895929: Flatten shown at the key press with only the request held -> hits 60-90 ms late for the animation.
+		// Before, Flatten was shown at the key press with only the request held -> hits 60-90 ms late for the animation.
 		// Raze / Flatten held by requestDelay are shown together with their request (the previous skill keeps playing until then).
 		showHeldWhenSent() { return true; },
 
@@ -750,13 +750,13 @@ function setup(api) {
 				if (sub === 1 || sub === 31) setDstance(true, 'tank block');
 				else if (sub === 0 || sub === 30) setDstance(false, 'offensive block');
 				if (event.press && !sendingHeldBlock) {
-					// P31 too (sniff zerk_flatten: accepted at 1747 / 1760 / 1890 / 2014; bug report "delay": refused at 729, SP showed
+					// P31 too (accepted at 1747 / 1760 / 1890 / 2014, refused at 729: SP showed
 					// the block and the Cyclone pressed next, the server stayed in Flatten and started Cyclone 811 ms late)
 					const wait = flattenBlockWait();
 					if (wait > 0) { blockHeld = true; holdFlattenBlock(event, wait); return 'drop'; }
 				}
 				if (event.press && !sendingHeldBlock) {
-					// P31 the same (bug report "es ghost": refused at 789 / 851 / 913 / 988, taken right after the server roll end)
+					// P31 the same (refused at 789 / 851 / 913 / 988, taken right after the server roll end)
 					const rollWait = rollBlockWait();
 					if (rollWait > 0) { blockHeld = true; holdFlattenBlock(event, rollWait, 'roll'); return 'drop'; }
 				}

@@ -121,7 +121,7 @@ const LAG_HOLD_MIN = 15;
 // earliest point (attack speed 1.0) the server accepts these chains; earlier requests are held
 const CHAIN_MIN = [
 	{ group: 29, from: '19:1', ms: 540 },
-	// Charging Slash follow-up -> Blade Draw: ignored at 223, taken at 241/331/420 (bug report 2026-11-27: the ignored chain left the server
+	// Charging Slash follow-up -> Blade Draw: ignored at 223, taken at 241/331/420 (the ignored chain left the server
 	// ~620 ms behind, the next Evasive Roll came too early in its Poison Blade and was refused)
 	{ group: 29, from: '16:1', ms: 250 },
 	{ group: 30, from: '2:0', ms: 320 },
@@ -239,7 +239,7 @@ function setup(api) {
 		return Boolean(prev && fam && (fam.chains || []).some(ch => api.matchesAny(plain(prev.requestId || prev.skillId), ch.from)));
 	}
 
-	// a chain request the server ignored without any answer (it came before the chain point - bug report: Traverse Cut after
+	// a chain request the server ignored without any answer (it came before the chain point, e.g. Traverse Cut after
 	// Poison Blade, Scythe after Blade Draw): repeated every few ms while the server still plays the skill it chains from
 	const CHAIN_REPEAT_GAP = 50, CHAIN_REPEAT_MAX = 8, END_REPEAT_WAIT = 30;
 	let chainRepeat = null;
@@ -271,7 +271,7 @@ function setup(api) {
 	});
 
 	// a request timed to reach the server right after its previous skill ends (our animation already over) can still come a few ms
-	// early when the server plays that skill longer than we do; the server then ignores it without any answer (log ttb-1795297735260:
+	// early when the server plays that skill longer than we do; the server then ignores it without any answer (e.g.
 	// Combative Strike 2 ms before the end of Death From Above -> ghost, the Traverse Cut after it not chained). Sent once more when the
 	// server end of that skill comes and the server has not started the request.
 	let endRepeat = null;

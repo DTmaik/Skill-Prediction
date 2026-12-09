@@ -96,11 +96,11 @@ const BLOCK_WAIT_MAX = 200;
 const SB_MOVE_DONE = 450;
 // chain requests wait this much longer than the server delay, else they arrive too early and are ignored
 const CHAIN_HOLD_MARGIN = 20;
-// bug report lancer 2026-11-26 "dasda" + vanilla sniff ttb-1795705062884: the server takes Spring Attack out of Shield Counter only
+// the server takes Spring Attack out of Shield Counter only
 // late in the counter - ignored without an answer at 682 (attack speed 1.0, after its own counter start), chained at 947 / 1032 /
 // 1312 / 1312, the counter runs 1425. The client asks from ~650: the server ran the counter in full, started plain Spring Attack
 // 642 ms after ours and every skill after it had to wait ~650-800 ms. The request is now held until the server takes it.
-// Mod log ttb-1795706558604: shown at the key press and only the request held, its hits came 110-170 ms later than usual for the
+// Before, it was shown at the key press and only the request held, its hits came 110-170 ms later than usual for the
 // animation. Now the counter keeps playing and Spring Attack is shown and sent together when the server takes it.
 const SPRING_AFTER_COUNTER_FROM = 950;
 const ABN_BARRAGE_SPEED = 201550;
@@ -181,7 +181,7 @@ function setup(api) {
 
 	const blockFrom = {};
 
-	// 115 client log (lancer.log): the server refused the block in a chained Wallop (25:30) arriving at ~1185 and took it at 1193 / 1200
+	// 115 client: the server refused the block in a chained Wallop (25:30) arriving at ~1185 and took it at 1193 / 1200
 	// (attack speed 1.0). One refusal ended Wallop only on our side and shifted the next skills (ghost block / Shield Barrage hit 2).
 	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
 	const WALLOP_CHAIN_BLOCK_POINT = 1205;
@@ -630,7 +630,7 @@ function setup(api) {
 	});
 
 	// a refused block tap: the client already ended the skill, the server plays it to its end and every next skill waits behind it
-	// (sniff log ttb-1796508866266: block in a chained Wallop refused, then ~3 s of held and lost skills) - the block is tapped once
+	// (e.g. a block in a chained Wallop refused, then ~3 s of held and lost skills) - the block is tapped once
 	// more at the learned point (only a held back press: a tap sent at once gets the core tap resend, a held key the core press retry)
 	function resendRefusedBlock(bp) {
 		if (!bp.held || bp.resent || !bp.ev || pressHeld || (api.hold() && groupOf(api.hold().skillId) === 2)) return;

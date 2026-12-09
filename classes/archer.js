@@ -240,7 +240,7 @@ function setup(api) {
 		api.recordPacket('MOD', 'Rapid Fire hit held (server not ready for it yet)', { skill: api.skillLabel(info.sid), ms: Math.round(when - Date.now()) });
 	}
 
-	// 115 client logs (archerrota / radiantsalvo): the server takes a Final Salvo hit only some time after the previous one
+	// 115 client: the server takes a Final Salvo hit only some time after the previous one
 	// (attack speed 1.0, at its arrival): hit 1 -> 2 from ~234 (accepted 234-255), later hits from ~165 (refused 156 / 163, accepted
 	// 167), the first hit after a Radiant / Penetrating Arrow release from ~186 (refused 185 / 187, accepted 184 / 188). SP showed every
 	// pressed hit at once: when spammed it ran up to 80 ms ahead and the next skills were refused first. Now held like Rapid Fire.

@@ -198,7 +198,7 @@ function setup(api) {
 		return 'done';
 	}
 
-	// 115 client log (reaperrota): the server takes the next skill only once Shadow Step (40) / Shrouded Escape (18) are over
+	// 115 client: the server takes the next skill only once Shadow Step (40) / Shrouded Escape (18) are over
 	// (Shrouded Escape refused during Shadow Step 2 at 617 of 704, Pendulum refused 3 ms before the Shrouded Escape end). SP is a ping
 	// ahead, so a skill pressed right after our animation reached the server too early: refused, the next skills shifted, ghost.
 	// Such a skill is now held (not shown yet) until it reaches the server after the end. A later press replaces the held one.
@@ -503,7 +503,7 @@ module.exports = {
 		{ key: 'shadowStep', prop: 'distance', old: [175], value: 178 },
 		{ key: 'shadowLash', prop: 'durations', old: [[2150, 1250, 1250, 1250], [2135, 1240, 1240, 1240], [2135, 1240, 1240, 1235]], value: [2135, 1240, 1240, 1218] },
 		{ key: 'spiralBarrage', prop: 'durations', old: [[990, 990, 1200, 880, 1400, 1905]], value: [990, 980, 1200, 855, 1400, 1900] },
-		// sniff 2026-11-21: the server plays Retribution 1571 ms (fixed speed); 526 came from the old script and ended it far too early
+		// the server plays Retribution 1571 ms (fixed speed); 526 came from the old script and ended it far too early
 		{ key: 'retribution', prop: 'duration', old: [526], value: 1571 }
 	],
 	EXTRA_CONFIG: {
