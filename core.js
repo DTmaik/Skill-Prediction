@@ -1414,7 +1414,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		}
 
 		// 115 client: the next charge level is timed from the server stage that just came in (server reached it ~1 ping ago), not from
-		// our own previous level. Sorcerer log: our levels were 20-45 ms behind the server (short first server stage, timer delay).
+		// our own previous level. Sorcerer: our levels were 20-45 ms behind the server (short first server stage, timer delay).
 		if (P115 && c.level === event.stage && c.level < c.stages.length && !c.released) {
 			const at = now - estimateRtt() + chargeStageTime(c.stages[c.level], c) + CHARGE_SYNC_MARGIN;
 			if (Math.abs(at - c.nextAt) > 5) {
@@ -1920,7 +1920,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			}
 			return false;
 		}
-		// a release end while the key is still held answers an older press (Lancer log: block press + release, then pressed and held again
+		// a release end while the key is still held answers an older press (Lancer: block press + release, then pressed and held again
 		// 20 ms later - the server ended the first block and started the held one, mirroring the end left the character idle)
 		if (hold && hold.skillId === sid && action === hold.action && !action.finished && event.type === (familyDef(sid) || {}).releaseEndType) {
 			recordPacket('S->C', 'S_ACTION_END [BLOCKED: release of an older press, key still held]', { skill: skillLabel(sid), type: event.type });

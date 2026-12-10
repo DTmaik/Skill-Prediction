@@ -198,7 +198,7 @@ function setup(api) {
 	let lastHeldSent = null;
 	const onsRefs = new Map();
 	// forward movement during each Onslaught stage (index k = during stage k-1, 6 = last stage);
-	// vanilla logs lvl 60 and lvl 70, normal and chain: 100 in every stage from stage 1 on, ~35 in the last
+	// without the mod, lvl 60 and lvl 70, normal and chain: 100 in every stage from stage 1 on, ~35 in the last
 	const ONS_REF = [0, 0, 100, 100, 100, 100, 35];
 	const onsRefOf = (id) => { if (!onsRefs.has(id)) onsRefs.set(id, ONS_REF.slice()); return onsRefs.get(id); };
 	const moveRef = { '1:0': 74, '5:0': 44, '5:30': 44, '10:0': 43, '10:30': 43, '13:30': 86, '21:0': 122, '21:30': 122, '25:0': 100, '25:30': 100, '18:0c': 98 };
