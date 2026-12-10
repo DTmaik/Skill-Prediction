@@ -178,6 +178,7 @@ function setup(api) {
 	const FLATTEN_BLOCK_FROM = 1770;
 	const ROLL_BLOCK_EXTRA = 10;
 	const CYCLONE_BLOCK_FROM = 335;
+	const VAMP_CHAIN_BLOCK_FROM = 1030; // refused at ~1007 on this estimate: some margin for jitter
 	const CYCLONE_END_STEPS = 1.4;
 	let cycSpin = null; // running Cyclone release: last client position report and its spin
 	const ABN_TS_RAZE_GLYPH = 24170;
@@ -599,10 +600,26 @@ function setup(api) {
 		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
 		return Math.max(0, (CYCLONE_BLOCK_FROM - arrive) / speed);
 	}
+	// P31 client: the server refuses a block in the Vampiric Blow chain (15:14) before ~1006 ms (attack speed 1.0) after its own start
+	// (auto cancel taken at 1006-1012). The client lets the block out right at that point of our animation, so it reaches the server
+	// a few ms early now and then (refused at ~1007): SP ended the chain and predicted the next skills while the server was still in it =
+	// Flurry of Blows shown and cancelled twice, normal Raze shown while the server did the Raze chain. Held like the others.
+	function vampChainBlockWait() {
+		const a = running();
+		const sv = api.serverActive();
+		let svAt;
+		if (sv && at(sv.id, 15, 14)) svAt = sv.at;
+		else if (a && at(a.skillId, 15, 14)) svAt = a.startedAt + api.estimateRtt();
+		else return 0;
+		const speed = (a && at(a.skillId, 15, 14) && a.speed) || api.aspd();
+		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
+		return Math.max(0, (VAMP_CHAIN_BLOCK_FROM - arrive) / speed);
+	}
 	const HELD_BLOCK_TEXT = {
 		flatten: ['Block held back (Flatten chain cannot be cancelled yet)', 'Held block sent (Flatten chain can be cancelled now)'],
 		roll: ['Block held back (server still in the Evasive Smash roll)', 'Held block sent (server roll is over)'],
-		cyclone: ['Block held back (Cyclone release cannot be cancelled yet)', 'Held block sent (Cyclone release can be cancelled now)']
+		cyclone: ['Block held back (Cyclone release cannot be cancelled yet)', 'Held block sent (Cyclone release can be cancelled now)'],
+		vamp: ['Block held back (Vampiric Blow chain cannot be cancelled yet)', 'Held block sent (Vampiric Blow chain can be cancelled now)']
 	};
 	function holdFlattenBlock(event, wait, kind = 'flatten') {
 		pendingBlock = { press: api.copyEvent(event), release: null, next: [], roll: kind === 'roll', kind, timer: api.setTimeout(sendPendingBlock, wait) };
@@ -770,6 +787,10 @@ function setup(api) {
 				if (event.press && !sendingHeldBlock) {
 					const cycloneWait = cycloneBlockWait(); // server rule, both clients
 					if (cycloneWait > 0) { blockHeld = true; holdFlattenBlock(event, cycloneWait, 'cyclone'); return 'drop'; }
+				}
+				if (event.press && !sendingHeldBlock) {
+					const vampWait = vampChainBlockWait();
+					if (vampWait > 0) { blockHeld = true; holdFlattenBlock(event, vampWait, 'vamp'); return 'drop'; }
 				}
 				if (!event.press) {
 					blockHeld = false;
