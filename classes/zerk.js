@@ -18,11 +18,13 @@ const DEFAULT_SKILLS = {
 	leapingStrike: { name: 'Leaping Strike', duration: 2250, distance: 250 },
 	unchainedAnger: { name: 'Unchained Anger', stages: [1012, 532] },
 	retaliate: { name: 'Retaliate' },
-	vampiricBlow: { name: 'Vampiric Blow', chargeStages: [780, 780, 780], releaseDuration: 1950, distance: 87 },
+	vampiricBlow: { name: 'Vampiric Blow', chargeStages: [800, 800, 800], releaseDuration: 1950, distance: 87 },
 	fearsomeShout: { name: 'Fearsome Shout', stages: [720, 1400] },
-	lethalStrike: { name: 'Lethal Strike', chargeStages: [770, 770, 770], releaseDuration: 1550, distance: 170, chainDuration: 550, unchainDuration: 680, vampWindowStart: 500 },
+	lethalStrike: { name: 'Lethal Strike', chargeStages: [800, 800, 800], releaseDuration: 1550, distance: 170, chainDuration: 550, unchainDuration: 680, vampWindowStart: 500 },
 	tenacity: { name: 'Tenacity', stages: [500, 690] },
 	bloodlust: { name: 'Bloodlust', duration: 700 },
+	// server stage to end 687-705 ms at any attack speed (fixed speed), like Bloodlust a moving skill: the end is where the client walked to
+	flurryOfBlows: { name: 'Flurry of Blows', duration: 700 },
 	evasiveSmashRoll: { name: 'Evasive Smash (roll)', duration: 995, distance: 150 },
 	evasiveSmashHit: { name: 'Evasive Smash (hit)', duration: 1810, distance: 152 },
 	raze: { name: 'Raze', duration: 1200, chainDuration: 960, distance: 96 },
@@ -74,13 +76,15 @@ const FAMILIES = {
 
 	18: Object.assign({ key: 'lethalStrike', extraSubs: { 30: { prop: 'chainDuration' } }, locks: [LOCK_TS] }, CHARGE),
 	19: { key: 'tenacity', mode: 'stages', fixedSpeed: true, retry: [35, 75], selfLock: 0, locks: [LOCK_TS] },
-	21: { key: 'bloodlust', mode: 'simple', fixedSpeed: true, retry: [35, 75], locks: [LOCK_TS] },
+	17: { key: 'flurryOfBlows', mode: 'simple', fixedSpeed: true, clientMoving: true, retry: [35, 75], locks: [LOCK_TS] },
+	21: { key: 'bloodlust', mode: 'simple', fixedSpeed: true, clientMoving: true, retry: [35, 75], locks: [LOCK_TS] },
 	24: { key: 'evasiveSmashRoll', keys: { 10: 'evasiveSmashHit', 11: 'evasiveSmashHit', 12: 'evasiveSmashHit', 13: 'evasiveSmashHit' }, mode: 'simple', subs: [0, 10, 11, 12, 13],
 		retry: false, selfLock: 200, locks: [LOCK_TS],
 		bySub: { 10: { retry: [35, 75], selfLock: 0, locks: [] }, 11: { retry: [35, 75], selfLock: 0, locks: [] }, 12: { retry: [35, 75], selfLock: 0, locks: [] }, 13: { retry: [35, 75], selfLock: 0, locks: [] } } },
 	25: { key: 'raze', mode: 'simple', subs: [0], serverSubs: [1, 31], retry: false, unlocks: ['4:0'], locks: [LOCK_TS],
 		chains: [{ from: RELEASES(3).concat(RELEASES(10), RELEASES(15), ['15:14', 1, 30, '32:1']), sub: 30 }],
-		interruptOnly: [21, 5, 19, '31:1', 15, 16, 20, 3, 10, '32:1', 30, 7, 1, 18] },
+		// 17: Flurry of Blows, the server took a Raze 453 ms into it
+		interruptOnly: [21, 17, 5, 19, '31:1', 15, 16, 20, 3, 10, '32:1', 30, 7, 1, 18] },
 	26: { key: 'tackle', mode: 'simple', retry: [35, 75, 115],
 		locks: [LOCK_TS, { skill: '4:0', ms: 'duration' }, { skill: '6:0', ms: 'duration', extra: 100 }] },
 	27: { key: 'unbreakable', mode: 'simple', serverSubs: [30] },
@@ -187,7 +191,10 @@ function setup(api) {
 		if (dstance !== state) api.recordPacket('MOD', state ? 'D-STANCE ON' : 'D-STANCE OFF', { via });
 		dstance = state;
 	};
-	const flurry = () => (FLURRY_ABNORMALS.some(id => api.hasAbnormal(id)) ? 0.4 : 0);
+	// Flurry of Blows: its +40 % attack speed is already in the server attack speed (bonus 17 -> 53 at base 90), the
+	// charge part on top is smaller than 0.4: with 0.4 every charge stage came ~9 % before the server stage
+	// (Thunder Strike 213 vs 233 ms, Cyclone 255 vs 281 ms), with 0.2 all measured charges are within ~2 %, slightly slower.
+	const flurry = () => (FLURRY_ABNORMALS.some(id => api.hasAbnormal(id)) ? 0.2 : 0);
 	const anyGlyph = (list) => list.some(id => api.isGlyph(id));
 	const running = () => { const a = api.action(); return a && !a.finished ? a : null; };
 	const runningIs = (g, ...subs) => { const a = running(); return Boolean(a && at(a.skillId, g, ...subs)); };
@@ -921,7 +928,11 @@ module.exports = {
 		{ key: 'leapingStrike', prop: 'distance', old: [100], value: 250 },
 		{ key: 'thunderStrike', prop: 'distance', old: [70], value: 87 },
 		{ key: 'vampiricBlow', prop: 'distance', old: [70], value: 87 },
-		{ key: 'flatten', prop: 'distance', old: [75], value: 106 }
+		{ key: 'flatten', prop: 'distance', old: [75], value: 106 },
+		// server charge stages of both ~623 ms at attack speed 1.28 (= 797 at 1.0, 800 in the skill data): with 770 the Lethal Strike
+		// levels came ~50 ms more than one ping before the server
+		{ key: 'vampiricBlow', prop: 'chargeStages', old: [[780, 780, 780]], value: [800, 800, 800] },
+		{ key: 'lethalStrike', prop: 'chargeStages', old: [[770, 770, 770]], value: [800, 800, 800] }
 	],
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
