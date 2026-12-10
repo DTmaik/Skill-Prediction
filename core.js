@@ -721,6 +721,9 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	}
 
 	function chainSource(fam) {
+		// the class may know the server does the chain anyway (Berserker: Raze while the Axe Counter ready buff is on)
+		const forced = CLS.forcedChain ? CLS.forcedChain(fam) : null;
+		if (forced) return forced;
 		for (const ch of (fam.chains || [])) {
 			if (matchesAny(prevSkill, ch.from) && sourceStillRunning(prevSkill)) return ch;
 		}
@@ -819,7 +822,8 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		if (charge) { charge.timers.forEach(clearTimeout); charge = null; }
 		lastReleaseRequest = Object.assign(copyEvent(event), { at: Date.now() });
 		const replace = fam.releaseNoEnd && action && !action.finished && action.isCharge && groupOf(action.skillId) === groupOf(sid);
-		return startAction(event, sid, Object.assign({
+		// the class may show another release than the requested one (Berserker tank stance: Thunder Strike 3:13 -> 3:14)
+		return startAction(event, resolveTarget(sid, 0), Object.assign({
 			duration: data.releaseDuration, distance: data.distance || 0, fixedSpeed: Boolean(fam.releaseFixedSpeed),
 			prevEndType: replace ? null : 4, requestId: sid, effectScale: fam.releaseEffectScale
 		}, extra || {}));
