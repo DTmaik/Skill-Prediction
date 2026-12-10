@@ -371,6 +371,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	const glyphFactors = {};
 	const glyphCandidates = {};
 	let chargeCorrection = 1;
+	let corrCandidate = null; // charge correction seen once, taken when the next full stage agrees
 
 	function knownGlyphSpeed(skillId) {
 		if (!config.AUTO_GLYPH_SYNC) return 1;
@@ -420,6 +421,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		for (const k of Object.keys(learnedSpeed)) delete learnedSpeed[k];
 		for (const k of Object.keys(speedCandidates)) delete speedCandidates[k];
 		chargeCorrection = 1;
+		corrCandidate = null;
 		if (had) recordPacket('MOD', 'Learned glyph factors reset', { reason });
 	}
 
@@ -854,6 +856,9 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 					duration: ch ? (data[ch.durationKey || 'chainDuration'] || durationOf(fam, sub, data)) : durationOf(fam, sub, data),
 					distance: (ch && ch.distanceKey !== undefined ? data[ch.distanceKey] : (ch && ch.distance !== undefined ? ch.distance : data.distance)) || 0,
 					fixedSpeed: Boolean(famOpts(fam, sid).fixedSpeed),
+					// clientMoving: skills you can walk in (Flurry of Blows, Bloodlust) get the moving flag of the client start like the
+					// server stage does: started while walking the server sends moving: true (walking animation), we sent false
+					moving: Boolean(famOpts(fam, sid).clientMoving && event.moving),
 					prevEndType: sameCombo ? 6 : (famOpts(fam, sid).prevEndType !== undefined ? famOpts(fam, sid).prevEndType : DEF.PREV_END_TYPE),
 					endType: famOpts(fam, sid).endType,
 					requestId: sid
@@ -1389,9 +1394,18 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		// 2.22), so stage 1 flipped the factor to 0.95, stage 2 back to 1.01, and the next charge ran 1 % slow. Only full stages count.
 		if (expected > 50 && measured > 50 && !(P115 && event.stage < 2)) {
 			const corr = Math.round((measured / expected) * 100) / 100;
+			// one late server stage (server tick, e.g. 391 instead of 375 ms) set the factor on its own and the next charge ran 7 % slow:
+			// a new factor is only taken when two stages in a row show it
 			if (corr > 0.5 && corr < 1.6 && Math.abs(corr - chargeCorrection) > 0.05) {
-				chargeCorrection = corr;
-				recordPacket('MOD', 'Charge speed corrected', { factor: corr });
+				if (corrCandidate !== null && Math.abs(corr - corrCandidate) <= 0.05) {
+					chargeCorrection = Math.round(((corr + corrCandidate) / 2) * 100) / 100;
+					corrCandidate = null;
+					recordPacket('MOD', 'Charge speed corrected', { factor: chargeCorrection });
+				} else {
+					corrCandidate = corr;
+				}
+			} else {
+				corrCandidate = null;
 			}
 		}
 
@@ -1626,6 +1640,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				// the release came before the server reached that charge level: the learned charge speed is too fast
 				if (subOf(granted) < subOf(lastSpoofedGrant) && chargeCorrection < 1) {
 					chargeCorrection = 1;
+					corrCandidate = null;
 					recordPacket('MOD', 'Charge speed correction reset (release came before the server charge level)', { skill: skillLabel(granted) });
 				}
 				if (lastReleaseRequest && getSkillId(lastReleaseRequest.skill) === lastSpoofedGrant && Date.now() - (lastReleaseRequest.at || 0) < 1000) {
