@@ -88,7 +88,7 @@ const FAMILIES = {
 		bySub: { 10: { retry: [35, 75], selfLock: 0, locks: [] }, 11: { retry: [35, 75], selfLock: 0, locks: [] }, 12: { retry: [35, 75], selfLock: 0, locks: [] }, 13: { retry: [35, 75], selfLock: 0, locks: [] } } },
 	25: { key: 'raze', mode: 'simple', subs: [0], serverSubs: [1, 31], retry: false, unlocks: ['4:0'], locks: [LOCK_TS],
 		chains: [{ from: TS_RELEASES.concat(RELEASES(10), RELEASES(15), ['15:14', 1, 30, '32:1']), sub: 30 }],
-		// 17: Flurry of Blows, the server took a Raze 453 ms into it
+		// 17: Flurry of Blows (the server takes a Raze in it)
 		interruptOnly: [21, 17, 5, 19, '31:1', 15, 16, 20, 3, 10, '32:1', 30, 7, 1, 18] },
 	26: { key: 'tackle', mode: 'simple', retry: [35, 75, 115],
 		locks: [LOCK_TS, { skill: '4:0', ms: 'duration' }, { skill: '6:0', ms: 'duration', extra: 100 }] },
@@ -390,7 +390,7 @@ function setup(api) {
 	const DASH_REACH = 494;
 	const DASH_CORRECT = 100;
 	const NPC_UNKNOWN_GRACE = 200;
-	const SERVER_DASH_MS_PER_UNIT = 1.65; // logs: 341 units in 575 ms, 346 units in 550 ms
+	const SERVER_DASH_MS_PER_UNIT = 1.65; // measured: 341 units in 575 ms, 346 units in 550 ms
 	const positions = new Map();
 	let owPredicted = null;
 	const keepPos = (id, loc, dest, speed) => {
@@ -625,8 +625,7 @@ function setup(api) {
 	}
 	// P31 client: the server refuses a block in the Vampiric Blow chain (15:14) before ~1006 ms (attack speed 1.0) after its own start
 	// (auto cancel taken at 1006-1012). The client lets the block out right at that point of our animation, so it reaches the server
-	// a few ms early now and then (refused at ~1007): SP ended the chain and predicted the next skills while the server was still in it =
-	// Flurry of Blows shown and cancelled twice, normal Raze shown while the server did the Raze chain. Held like the others.
+	// a few ms early now and then (refused at ~1007): the server stays in the chain, the next skills would be shown wrong. Held like the others.
 	function vampChainBlockWait() {
 		const a = running();
 		const sv = api.serverActive();
@@ -748,7 +747,7 @@ function setup(api) {
 			void a;
 		},
 
-		// 115 client logs: the Thunder Strike release runs 25 % faster while abnormality 24170 (Raze glyph buff, consumed by the
+		// 115 client: the Thunder Strike release runs 25 % faster while abnormality 24170 (Raze glyph buff, consumed by the
 		// release) is active - server speed 1.986 / 1.486 at attack speed 1.589 / 1.189, and 1.0x without it. Without this SP learned
 		// the 1.25 after two releases and then also used it without the buff (release ended too early, block refused).
 		// P31 the same (2.25 / 1.667 / 1.986 with the buff, 1.8 / 1.333 without; SP used the

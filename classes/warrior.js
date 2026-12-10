@@ -125,7 +125,7 @@ const CHAIN_MIN = [
 	// ~620 ms behind, the next Evasive Roll came too early in its Poison Blade and was refused)
 	{ group: 29, from: '16:1', ms: 250 },
 	{ group: 30, from: '2:0', ms: 320 },
-	// Combative Strike -> Rain of Blows: the server silently ignores the chain before ~415 (log: 413 ignored, 419 taken)
+	// Combative Strike -> Rain of Blows: the server silently ignores the chain before ~415 (413 ignored, 419 taken)
 	{ group: 4, from: '18', ms: 425 }
 ];
 
@@ -505,7 +505,7 @@ function setup(api) {
 	});
 
 	// Vortex Slash is usable while the server has its skill category on (S_SKILL_CATEGORY 1017, sent with the Vortex buff 100400
-	// from Evasive Roll / Death from Above, off when the buff ends). Logs: while category 1023 is on (comes with buff 100700) a roll
+	// from Evasive Roll / Death from Above, off when the buff ends). While category 1023 is on (comes with buff 100700) a roll
 	// gives the buff but NOT category 1017 - the server then refuses Vortex Slash (SMT_SKILL_FAIL_CATEGORY), buff icon or not.
 	// The roll window below only covers the time until the server answered the roll; without category packets: the old buff logic.
 	api.tryHook('S_SKILL_CATEGORY', 3, (event) => {

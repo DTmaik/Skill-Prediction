@@ -252,7 +252,7 @@ function setup(api) {
 		queueStart(info, event, wait, 3, 'Blast after the Scattershot chain shown + sent later (server takes it later than the client)');
 		return true;
 	}
-	// same log: a skill right after the Replenishment chain (150930, fixed speed) was refused at 687 / 697 ms and taken at 700 / 717
+	// a skill right after the Replenishment chain (150930, fixed speed) was refused at 687 / 697 ms and taken at 700 / 717
 	// (twice shown ~150 ms early). Shown + sent so it arrives from 710 ms on.
 	const REPLENISH_CHAIN_NEXT_FROM = 710;
 	function delayAfterReplenishChain(info, event) {
