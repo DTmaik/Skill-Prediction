@@ -2531,9 +2531,20 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		const now = Date.now();
 		return Object.values(retryEchoes).some(list => list.some(t => now - t <= 600));
 	}
+	// only a skill failure message can answer a refused retry copy; loot, party and all other messages always go through
+	const SKILL_FAIL_MESSAGE = /^SMT_(BATTLE_)?SKILL_(FAIL|ONLY|NEED|CANNOT_USE)/;
+	const SKILL_FAIL_IDS = new Set([34, 35, 36, 37, 38, 553, 660, 762, 935, 1024, 1089, 1572, 1677]); // same in every client
+	function isSkillFailMessage(message) {
+		try {
+			const parsed = typeof dispatch.parseSystemMessage === 'function' ? dispatch.parseSystemMessage(message) : null;
+			if (parsed && typeof parsed.id === 'string') return SKILL_FAIL_MESSAGE.test(parsed.id);
+		} catch (e) { /* fall back to the known IDs */ }
+		const m = /^@(\d+)(\u000b|$)/.exec(String(message || ''));
+		return Boolean(m) && SKILL_FAIL_IDS.has(Number(m[1]));
+	}
 	tryHookMain('S_SYSTEM_MESSAGE', 1, (event) => {
 		if (!predicting()) return;
-		if (retryEchoPending()) {
+		if (retryEchoPending() && isSkillFailMessage(event.message)) {
 			recordPacket('S->C', 'S_SYSTEM_MESSAGE [BLOCKED: answer to a retry copy]', { message: event.message });
 			return false;
 		}
