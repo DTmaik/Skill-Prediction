@@ -98,6 +98,9 @@ const ESCAPE_GRIM_MS = 8000;
 const STEP_SECOND_MS = 4000;
 const COMBO_WINDOW_MS = 1800;
 const LASH_RESET_MS = 2000;
+// Grim Strike hit 2 on the server (ms at speed 1.0 after its start): chain ~855 (831-875), plain ~1495
+const GRIM_HIT2 = { chain: 880, plain: 1510 };
+const REPEAT_GAP = 50, REPEAT_MAX = 8;
 const LASH_STEPS = [0, 1, 2, 3];
 const LASH_HOLD_MS = 10;
 const LASH_DONE_MS = 3000;
@@ -277,6 +280,36 @@ function setup(api) {
 	});
 
 	let lastLash = null;
+	// a skill that interrupts the server's running one can reach the server a few ms before it may (Death Spiral 3 ms before the
+	// Shadow Burst hit 2 cancel point, Soul Reversal just before the end of Sundering Strike): ignored without any answer, our
+	// animation ran for nothing and the next skills followed it. Sent again every 50 ms while the server still plays that skill,
+	// once more when it ended, until the server starts it.
+	let interruptRepeat = null;
+	function clearInterruptRepeat() { if (interruptRepeat) api.clearTimeout(interruptRepeat.timer); interruptRepeat = null; }
+	function armInterruptRepeat(sid, a) {
+		clearInterruptRepeat();
+		const sv = api.serverActive();
+		const ev = api.lastEvent();
+		if (!a || !sv || groupOf(sv.id) === groupOf(sid) || !ev || ev.targets !== undefined || ev.press !== undefined) return;
+		const r = interruptRepeat = { sid, g: groupOf(sid), a, srcId: sv.actionId, sentAt: Date.now(), event: api.copyEvent(ev), n: 0, timer: null };
+		const check = () => {
+			if (interruptRepeat !== r) return;
+			interruptRepeat = null;
+			if (!api.predicting() || api.serverAckAt(r.g) >= r.sentAt || api.action() !== r.a || r.a.finished || r.n >= REPEAT_MAX) return;
+			const cur = api.serverActive();
+			if (cur && cur.actionId !== r.srcId) return;
+			r.n++;
+			api.recordPacket('MOD->S', 'C_START_SKILL [sent again: the server ignored it during its running skill]', { skill: api.skillLabel(r.sid), n: r.n });
+			api.sendRetry('C_START_SKILL', 7, r.event);
+			if (!cur) return;
+			interruptRepeat = r;
+			r.timer = api.setTimeout(check, REPEAT_GAP);
+		};
+		r.timer = api.setTimeout(check, api.estimateRtt() + 80);
+	}
+	api.hook('S_CANNOT_START_SKILL', 4, { order: -1000 }, (event) => {
+		if (interruptRepeat && groupOf(api.getSkillId(event.skill)) === interruptRepeat.g) clearInterruptRepeat();
+	});
 	function clearLashHold() { api.clearTimeout(lashHeldTimer); lashHeld = null; }
 	function predictLash(event, info) {
 		const sid = info.sid;
@@ -419,9 +452,10 @@ function setup(api) {
 
 			if (g === 5 && subOf(sid) === 0) {
 				const chain = GRIM_CHAIN_FROM.includes(sourceGroup()) || (api.lastSkill() && groupOf(api.lastSkill()) === 18 && Date.now() < escapeUntil);
-				predictStaged(event, info, 'grimStrike', chain);
+				const ga = predictStaged(event, info, 'grimStrike', chain);
 				if (api.isGlyph(29010)) shearUntil = Date.now() + SHEAR_GLYPH_MS;
-				slowGrimUntil = Date.now() + (Number(api.config.SLOW_GRIM_AMOUNT) || 1000) / (api.aspd() || 1);
+				// SLOW_GRIM: a second Grim Strike only reaches the server after hit 2
+				slowGrimUntil = Date.now() + GRIM_HIT2[chain ? 'chain' : 'plain'] / ((ga && ga.speed) || api.aspd() || 1);
 				return 'done';
 			}
 
@@ -446,8 +480,9 @@ function setup(api) {
 			}
 			return undefined;
 		},
-		predicted(sid) {
+		predicted(sid, a) {
 			const g = groupOf(sid);
+			armInterruptRepeat(sid, a);
 			if (g === 6) spiralSecondUntil = subOf(sid) === 31 || (Date.now() < spiralSecondUntil) ? 0 : Date.now() + SPIRAL_SECOND_MS;
 			if (g === 40) {
 				if (Date.now() < stepSecondUntil) stepCount++;
@@ -473,8 +508,9 @@ function setup(api) {
 			cablePending = false;
 			soulLockUntil = 0;
 			clearEvadeHold();
+			clearInterruptRepeat();
 		},
-		destroy() { clearFakes(); },
+		destroy() { clearFakes(); clearInterruptRepeat(); },
 		bugState() {
 			return `combo=${comboStep} lash=${lashStep} step2=${Date.now() < stepSecondUntil ? 1 : 0} escape=${Date.now() < escapeUntil ? 1 : 0} shear=${Date.now() < shearUntil ? 1 : 0} cable=${cablePending ? 1 : 0} burst=${burstSpeed}`;
 		}
@@ -522,9 +558,7 @@ module.exports = {
 	],
 	EXTRA_CONFIG: {
 		SLOW_GRIM: false,
-		SLOW_GRIM_DESCRIPTION: 'Drops a second Grim Strike pressed right after Grim Strike, so hit 2 is not cancelled by accident (!reaper slowgrim)',
-		SLOW_GRIM_AMOUNT: 1000,
-		SLOW_GRIM_AMOUNT_DESCRIPTION: 'How long (ms at attack speed 1.0) a second Grim Strike is dropped for SLOW_GRIM'
+		SLOW_GRIM_DESCRIPTION: 'Drops a second Grim Strike pressed before hit 2 of Grim Strike, so hit 2 is not cancelled by accident (!reaper slowgrim)'
 	},
 	COMMANDS: {
 		slowgrim: { key: 'SLOW_GRIM', label: 'Slow Grim Strike (no accidental 2nd-hit cancel)' }
