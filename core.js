@@ -303,7 +303,18 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	const noteRealLoc = (loc) => { if (isValidLoc(loc)) { realLoc = { x: loc.x, y: loc.y, z: loc.z }; realLocAt = Date.now(); } };
 	// end point of a refused skill: the client position only if it was reported after that skill started, else the skill's start
 	// (e.g. Lancer: 2nd Backstep refused, the last report was from before the 1st Backstep -> 149 units rubberband)
-	const refusedEndLoc = (a) => (realLoc && realLocAt >= (a.requestedAt || a.startedAt || 0)) ? realLoc : currentLoc(a.start);
+	const refusedEndLoc = (a) => (a.jauntStart ? jauntBack(a) : (realLoc && realLocAt >= (a.requestedAt || a.startedAt || 0)) ? realLoc : currentLoc(a.start));
+	// refused Teleport Jaunt (silenced, spammed): the server never moved you, so the end goes back to the start point
+	function jauntBack(a) {
+		const st = a.jauntStart;
+		jauntMoveBlockUntil = 0; jauntDest = null; jauntFrom = null;
+		xloc = st.x; yloc = st.y; zloc = st.z;
+		if (a.jauntMoved) {
+			dispatch.toClient('S_INSTANT_MOVE', 3, { gameId: cid, loc: { x: st.x, y: st.y, z: st.z }, w: a.w });
+			recordPacket('MOD->C', 'S_INSTANT_MOVE (refused Teleport Jaunt: back to the start)', { loc: `${Math.round(st.x)},${Math.round(st.y)}` });
+		}
+		return { x: st.x, y: st.y, z: st.z };
+	}
 	const isClientMoving = () => Date.now() - lastMoveAt < 350;
 	function sanitizeLoc(loc, context) {
 		if (!realLoc) return isValidLoc(loc) ? { x: loc.x, y: loc.y, z: loc.z } : loc;
@@ -654,7 +665,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 					clearActionTimers(a);
 					unlock(skillId);
 					recordPacket('MOD', 'GHOST PROTECTION: server did not confirm', { skill: skillLabel(skillId) });
-					sendEnd(skillId, 2, currentLoc(start), w, a.id);
+					sendEnd(skillId, 2, a.jauntStart ? jauntBack(a) : currentLoc(start), w, a.id);
 					if (lastSkill === skillId) lastSkill = 0;
 				}, timeout));
 			}
@@ -899,12 +910,24 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				const speed = a.speed;
 				jauntMoveBlockUntil = Date.now() + (s0 + s1) / speed + 1500;
 				jauntDest = { x: dest.x, y: dest.y, z: dest.z };
-				a.timers.push(setTimeout(() => {
+				a.jauntStart = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
+				const move = () => {
 					if (action !== a || a.finished) return;
+					a.jauntMoved = true;
 					dispatch.toClient('S_INSTANT_MOVE', 3, { gameId: cid, loc: dest, w: event.w });
 					xloc = dest.x; yloc = dest.y; zloc = dest.z;
 					actionLocUpdated = true;
 					recordPacket('MOD->C', 'S_INSTANT_MOVE', { loc: `${Math.round(dest.x)},${Math.round(dest.y)}` });
+				};
+				a.timers.push(setTimeout(() => {
+					if (action !== a || a.finished) return;
+					// a request was already refused (silenced, spammed): teleport only once the server starts it
+					if (a.jauntRefused && !serverStartedSince(sid, a.requestedAt)) {
+						a.jauntMove = move;
+						recordPacket('MOD', 'Teleport Jaunt refused: teleport waits for the server', { skill: skillLabel(sid) });
+						return;
+					}
+					move();
 				}, s0 / speed + (data.moveDelay || 0)));
 				return true;
 			}
@@ -1792,6 +1815,11 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		serverAckAt[groupOf(sid)] = Date.now();
 		serverSkillAckAt[sid] = Date.now();
 		confirmRequest(sid);
+		if (action && action.jauntMove && !action.finished && groupOf(sid) === groupOf(action.skillId)) {
+			const move = action.jauntMove;
+			action.jauntMove = null;
+			move();
+		}
 		if (event.stage === 0 && lastServerEnd && Date.now() - lastServerEnd.at < 50 && (lastServerEnd.type === 4 || lastServerEnd.type === 6) &&
 			lastServerEnd.group !== groupOf(sid) && refusedPairs.delete(`${lastServerEnd.group}>${groupOf(sid)}`)) {
 			recordPacket('MOD', 'LEARNED: the server lets this skill interrupt again', { skill: skillLabel(sid) });
@@ -1969,6 +1997,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	hook('S_CANNOT_START_SKILL', 4, { order: -999 }, (event) => {
 		if (!predicting()) return;
 		const sid = getSkillId(event.skill);
+		if (action && !action.finished && action.jauntStart && (action.requestId === sid || action.skillId === sid)) action.jauntRefused = true;
 		if (req && !req.confirmed && groupOf(sid) === req.group) req.rejects++;
 
 		if (grantFix && grantFix.from === sid && Date.now() < grantFix.until) {

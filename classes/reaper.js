@@ -49,7 +49,8 @@ const FAMILIES = {
 	12: { key: 'shadowBurst', keys: { 1: 'shadowBurst2' }, mode: 'simple', subs: [0], serverSubs: [1], selfLock: 500, chains: CHAIN([20]) },
 	13: { key: 'soulReversal', mode: 'simple' },
 	14: { key: 'retaliate', mode: 'passthrough' },
-	15: { key: 'retribution', mode: 'simple', subs: [0, 80], fixedSpeed: true },
+	// the counter attack after a hit (sub 80, moves you to the attacker) is started by the server only: shown when it comes
+	15: { key: 'retribution', mode: 'simple', subs: [0], fixedSpeed: true },
 
 	16: { key: 'shadowReaping', mode: 'simple', fixedSpeed: true, cancelOnlyBy: [] },
 	18: { key: 'shroudedEscape', mode: 'simple' },
@@ -198,16 +199,21 @@ function setup(api) {
 		return 'done';
 	}
 
-	// 115 client: the server takes the next skill only once Shadow Step (40) / Shrouded Escape (18) are over
-	// (Shrouded Escape refused during Shadow Step 2 at 617 of 704, Pendulum refused 3 ms before the Shrouded Escape end). SP is a ping
-	// ahead, so a skill pressed right after our animation reached the server too early: refused, the next skills shifted, ghost.
-	// Such a skill is now held (not shown yet) until it reaches the server after the end. A later press replaces the held one.
-	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
+	// the server takes the next skill only once Shadow Step (40) / Shrouded Escape (18) are over, on both clients
+	// (Shrouded Escape refused during Shadow Step 2 at 617 of 704, Pendulum refused 3 ms before the Shrouded Escape end, Shadow Burst
+	// pressed at the end of a fast Shadow Step dropped without an answer). SP is a ping ahead, so a skill pressed right after our
+	// animation reached the server too early: refused without a message, shown twice or as a ghost. Such a skill is now held (not
+	// shown yet) until it reaches the server after the end, also when our evade already ended but the server's still runs.
+	// A later press replaces the held one.
 	const EVADE_END_MARGIN = 20; // Shadow Step 2 runs 704 on the server, our data 685
 	let evadeHeld = null, evadeTimer = null, evadeSending = false;
 	function evadeEndWait(sid) {
-		const a = running();
+		const a = api.action();
 		if (!a || !(at(a.skillId, 18) || at(a.skillId, 40)) || groupOf(sid) === groupOf(a.skillId)) return 0;
+		if (a.finished) {
+			const sv = api.serverActive();
+			if (!sv || groupOf(sv.id) !== groupOf(a.skillId)) return 0;
+		}
 		const rtt = api.estimateRtt();
 		const ack = api.serverSkillAckAt(a.skillId);
 		const svAt = ack >= a.startedAt ? ack : a.startedAt + rtt;
@@ -247,11 +253,12 @@ function setup(api) {
 	}
 
 	let cableAction = null;
+	const CABLE_END_SPARE = 150;
 	function predictCable(event, info) {
 		const sid = info.sid;
 		const d = api.skills.cableStep;
-		const dest = event.dest && (event.dest.x || event.dest.y) ? { x: event.dest.x, y: event.dest.y, z: event.dest.z } : undefined;
-		cableAction = api.startAction(event, sid, { duration: d.duration, dest, prevEndType: 4, requestId: sid });
+		// no end point yet: only a hit (S_START_INVERSE_CAPTURE) pulls you to the target, a miss leaves you where you are
+		cableAction = api.startAction(event, sid, { duration: d.duration, prevEndType: 4, requestId: sid });
 		api.lock(sid, api.GLOBAL_LOCK_DELAY * 2);
 		api.scheduleRetries('C_START_TARGETED_SKILL', 6, event, [25, 50, 75, 100]);
 		api.setLastSkill(sid, event);
@@ -262,18 +269,25 @@ function setup(api) {
 	api.tryHook('S_START_INVERSE_CAPTURE', 4, (event) => {
 		if (!api.predicting() || event.source !== api.cid()) return;
 		const a = cableAction;
-		if (a && !a.finished && api.action() === a) a.dest = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
+		if (!a || a.finished || api.action() !== a || event.success === false) return;
+		a.dest = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
+		// the hit reaches us a ping after our animation started: our end would cut the pull short and snap you to the target.
+		// The server end ends it now (with its position); ours only if that one does not come.
+		api.scheduleActionEnd(a, (a.endAt - a.startedAt) + api.estimateRtt() + CABLE_END_SPARE);
 	});
 
+	let lastLash = null;
 	function clearLashHold() { api.clearTimeout(lashHeldTimer); lashHeld = null; }
 	function predictLash(event, info) {
 		const sid = info.sid;
+		// the server never started the last hit (dropped or refused): this press is hit 1 again, not the next hit
+		if (lashStep > 0 && lastLash && lastLash.finished && api.serverAckAt(11) < lastLash.requestedAt) lashStep = 0;
 		const step = lashStep % 4;
 		const target = baseOf(sid) + LASH_STEPS[step];
 		const data = api.skills.shadowLash;
 		const d = data.durations;
 		api.clearTimeout(lashFakeTimer);
-		const a = api.startAction(event, target, { duration: d[step] || 1240, prevEndType: 4, requestId: sid });
+		const a = lastLash = api.startAction(event, target, { duration: d[step] || 1240, prevEndType: 4, requestId: sid });
 
 		lashStep = (step + 1) % 4;
 		if (lashStep === 0) { lashDoneUntil = Date.now() + LASH_DONE_MS; lashWindowAt = 0; }
@@ -359,7 +373,7 @@ function setup(api) {
 			const sid = info.sid;
 			const g = groupOf(sid);
 			if (!info.fam) return undefined;
-			if (P115 && !evadeSending) {
+			if (!evadeSending) {
 				const wait = evadeEndWait(sid);
 				if (wait > 0) { holdAfterEvade(info, event, wait); return 'drop'; }
 				if (evadeHeld) clearEvadeHold(); // pressed again after the end: this press goes, the held one not
