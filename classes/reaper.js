@@ -9,7 +9,7 @@ const DEFAULT_SKILLS = {
 
 	deathSpiral: { name: 'Death Spiral', duration: 1233, chainDuration: 1233 },
 	whipsaw: { name: 'Whipsaw', duration: 2500, chainDuration: 2500 },
-	smite: { name: 'Smite', duration: 1730, distance: 100 },
+	smite: { name: 'Smite', duration: 1730, distance: 168 },
 	pendulumStrike: { name: 'Pendulum Strike', duration: 1025, chainDuration: 1025, distance: -200 },
 
 	shadowLash: { name: 'Shadow Lash', durations: [2135, 1240, 1240, 1218], windows: [795, 45, 45] },
@@ -41,12 +41,15 @@ const FAMILIES = {
 
 	6: { key: 'deathSpiral', mode: 'simple', serverSubs: [31], chains: CHAIN([1, 3, 5, 4, 8, 10, 12, 11]) },
 	8: { key: 'whipsaw', mode: 'simple', chains: CHAIN([10]) },
-	9: { key: 'smite', mode: 'simple', selfLock: 750 },
+	// started standing the server sends a stage without distance and keeps us in place, started walking the normal forward step
+	9: { key: 'smite', mode: 'simple', selfLock: 750, animSeq: true, walkDistance: true },
 	10: { key: 'pendulumStrike', mode: 'simple', selfLock: 750, chains: CHAIN([1, 11, 4, 5, 3, 6, 8, 9, 12]) },
 
 	11: { key: 'shadowLash', mode: 'custom', subs: [0], serverSubs: [1, 2, 3], selfLock: 0, retry: false },
 
-	12: { key: 'shadowBurst', keys: { 1: 'shadowBurst2' }, mode: 'simple', subs: [0], serverSubs: [1], selfLock: 500, chains: CHAIN([20]) },
+	// after Cable Step the server plays the normal Shadow Burst (never a chain version); a Cable Step hit raises the attack
+	// speed itself for it (stat update with the buff), so no extra bonus here
+	12: { key: 'shadowBurst', keys: { 1: 'shadowBurst2' }, mode: 'simple', subs: [0], serverSubs: [1], selfLock: 500 },
 	13: { key: 'soulReversal', mode: 'simple' },
 	14: { key: 'retaliate', mode: 'passthrough' },
 	// the counter attack after a hit (sub 80, moves you to the attacker) is started by the server only: shown when it comes
@@ -65,6 +68,7 @@ const ANIM_SEQ = {
 	'5:0:0': NO_MOVE(2416, 2.4),
 	'5:0:1': NO_MOVE(1066, 0.5), '5:30:0': NO_MOVE(1450, 2.4), '5:30:1': NO_MOVE(1066, 0.5),
 	'4:0:1': NO_MOVE(1757, 2), '4:30:0': NO_MOVE(1757, 2),
+	'9:0:0': NO_MOVE(1832, 2.4),
 	'1:0:0': [{ duration: 766, xyRate: 1, zRate: 1, distance: 0 }, { duration: 346, xyRate: 1, zRate: 1, distance: 0 }],
 	'1:1:0': [{ duration: 766, xyRate: 1, zRate: 1, distance: 0 }, { duration: 346, xyRate: 1, zRate: 1, distance: 0 }],
 	'1:2:0': [{ duration: 950, xyRate: 1, zRate: 1, distance: 0 }, { duration: 346, xyRate: 1, zRate: 1, distance: 0 }],
@@ -93,7 +97,6 @@ const SPIRAL_SECOND_MS = 6000;
 const ABN_SUNDER_CHAIN = 29111;
 const ABN_CABLE_SPEED = 29090;
 const SHEAR_GLYPH_MS = 5000;
-const CABLE_BONUS = 0.525;
 const ESCAPE_GRIM_MS = 8000;
 const STEP_SECOND_MS = 4000;
 const COMBO_WINDOW_MS = 1800;
@@ -397,7 +400,6 @@ function setup(api) {
 			if (g === 12) {
 				const glyph = api.isGlyph(29026) ? 1.25 : 1;
 				if (burstSpeed !== 1) m *= (glyph + burstSpeed - 1) / glyph;
-				if (cablePending && api.lastSkill() && groupOf(api.lastSkill()) === 20 && api.isGlyph(29036)) m *= (api.aspd() + CABLE_BONUS) / api.aspd();
 			}
 			return m;
 		},
@@ -554,7 +556,9 @@ module.exports = {
 		{ key: 'shadowLash', prop: 'durations', old: [[2150, 1250, 1250, 1250], [2135, 1240, 1240, 1240], [2135, 1240, 1240, 1235]], value: [2135, 1240, 1240, 1218] },
 		{ key: 'spiralBarrage', prop: 'durations', old: [[990, 990, 1200, 880, 1400, 1905]], value: [990, 980, 1200, 855, 1400, 1900] },
 		// the server plays Retribution 1571 ms (fixed speed); 526 came from the old script and ended it far too early
-		{ key: 'retribution', prop: 'duration', old: [526], value: 1571 }
+		{ key: 'retribution', prop: 'duration', old: [526], value: 1571 },
+		// Smite started walking: the server ends 168 units ahead on free ground (standing it does not move at all)
+		{ key: 'smite', prop: 'distance', old: [100], value: 168 }
 	],
 	EXTRA_CONFIG: {
 		SLOW_GRIM: false,

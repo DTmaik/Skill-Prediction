@@ -250,6 +250,8 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	let showDebug = false;
 	let mounted = false;
 	let aspd = 1;
+	// false until a stat update (or the saved state) gave the real attack speed: after a reload the first own server stage gives it
+	let aspdKnown = false;
 	const P115 = Boolean(dispatch && dispatch.isP115); // OSTO 115 hybrid client (see p115.js)
 	const CHARGE_SYNC_MARGIN = 5;
 
@@ -634,7 +636,8 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		const a = {
 			skillId, id, start, w, speed, baseSpeed, finished: false, timers: [], endTimer: null, rttUnsure,
 			requestedAt: Date.now(), startedAt: Date.now(), dest: null, requestId: opts.requestId || skillId,
-			normDuration: opts.duration * factor, endType: opts.endType || 0, onEnd: opts.onEnd, endLoc: opts.endLoc
+			normDuration: opts.duration * factor, endType: opts.endType || 0, onEnd: opts.onEnd, endLoc: opts.endLoc,
+			fixedSpeed: Boolean(opts.fixedSpeed)
 		};
 		action = a;
 
@@ -678,6 +681,8 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		a.endAt = a.startedAt + ms;
 		a.endTimer = setTimeout(() => {
 			if (action !== a || a.finished || lastSkill === 1) return;
+			// refused and never started (short skills end before the refusal check): end where the server keeps us
+			if (a.rejectPending && !serverStartedSince(a.rejectSid, a.requestedAt)) { endRejected(a, a.rejectSid); return; }
 			a.finished = true;
 			clearActionTimers(a);
 			const end = a.limitEnd ? snapToLimit(a) : ((a.endLoc && a.endLoc()) || ((actionLocUpdated || !a.dest) ? currentLoc(a.start) : a.dest));
@@ -869,7 +874,9 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				const sameCombo = fam.mode === 'combo' && action && !action.finished && groupOf(action.skillId) === groupOf(sid);
 				const a = startAction(event, target, {
 					duration: ch ? (data[ch.durationKey || 'chainDuration'] || durationOf(fam, sub, data)) : durationOf(fam, sub, data),
-					distance: (ch && ch.distanceKey !== undefined ? data[ch.distanceKey] : (ch && ch.distance !== undefined ? ch.distance : data.distance)) || 0,
+					// walkDistance: the skill only moves forward when it was started while walking, standing the server keeps us in place
+					distance: (famOpts(fam, sid).walkDistance && !event.moving) ? 0
+						: (ch && ch.distanceKey !== undefined ? data[ch.distanceKey] : (ch && ch.distance !== undefined ? ch.distance : data.distance)) || 0,
 					fixedSpeed: Boolean(famOpts(fam, sid).fixedSpeed),
 					// clientMoving: skills you can walk in (Flurry of Blows, Bloodlust) get the moving flag of the client start like the
 					// server stage does: started while walking the server sends moving: true (walking animation), we sent false
@@ -1748,6 +1755,21 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		debugChat(`Detected: ${skillLabel(id)} runs with factor ${f} (${f < 1 ? Math.round((1 / f - 1) * 100) + ' % faster' : 'slower'}) - now taken into account`);
 	}
 
+	// attack speed still unknown (mod reloaded, no stat update since): the server stage of our own prediction shows it
+	function aspdFromServer(event, sid) {
+		const a = action;
+		if (aspdKnown || !a || a.finished || a.isCharge || a.fixedSpeed || a.skillId !== sid || event.stage !== 0) return;
+		const sv = Number(event.speed) || 0;
+		if (sv <= 0 || !a.speed) return;
+		const ratio = sv / a.speed;
+		aspdKnown = true;
+		if (ratio < 0.5 || ratio > 2.5 || Math.abs(ratio - 1) <= 0.02) return;
+		const was = aspd;
+		aspd *= ratio;
+		a.baseSpeed *= ratio;
+		recordPacket('MOD', 'Attack speed taken from the server stage', { skill: skillLabel(sid), was: was.toFixed(3), now: aspd.toFixed(3) });
+	}
+
 	function serverSpeedCheck(event, sid) {
 		const a = action;
 		if (!config.AUTO_GLYPH_SYNC || !a || a.finished || a.isCharge || a.skillId !== sid || event.stage !== 0) return;
@@ -1877,7 +1899,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				recordPacket('S->C', 'S_ACTION_STAGE [PASSED THROUGH: not predicted]', { skill: skillLabel(sid) });
 				return useClientLocForPassthrough(event) ? true : undefined;
 			}
-			if ((serverStageAt.get(event.id) || 0) >= (action ? action.requestedAt : Infinity)) serverSpeedCheck(event, sid);
+			if ((serverStageAt.get(event.id) || 0) >= (action ? action.requestedAt : Infinity)) { aspdFromServer(event, sid); serverSpeedCheck(event, sid); }
 			if (event.stage === 0 && action && action.skillId === sid && !action.rttNoted) { action.rttNoted = true; if (!action.rttUnsure) noteRtt(Date.now() - action.requestedAt); }
 			checkServerDistance(event, sid);
 			return false;
@@ -2043,6 +2065,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			const a = action;
 			if (a.rejectPending) return false;
 			a.rejectPending = true;
+			a.rejectSid = sid;
 			const rejectAt = Date.now();
 			const req = lastStartReq;
 			const serverStarted = () => serverStartedSince(sid, a.requestedAt);
@@ -2056,19 +2079,23 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			}
 			a.timers.push(setTimeout(() => {
 				if (action !== a || a.finished || serverStarted()) return;
-				a.finished = true;
-				clearActionTimers(a);
-				unlock(a.requestId || a.skillId);
-				if (charge && charge.skillId === a.skillId) resetCharge();
-				if (hold && hold.action === a) hold = null;
-				recordPacket('MOD', 'GHOST PROTECTION: server rejected', { skill: skillLabel(a.skillId) });
-				noteRefusedDuring(a);
-				sendEnd(a.skillId, 2, refusedEndLoc(a), a.w, a.id);
-				if (lastSkill === sid) lastSkill = 0;
+				endRejected(a, sid);
 			}, 380));
 			return false;
 		}
 	});
+
+	function endRejected(a, sid) {
+		a.finished = true;
+		clearActionTimers(a);
+		unlock(a.requestId || a.skillId);
+		if (charge && charge.skillId === a.skillId) resetCharge();
+		if (hold && hold.action === a) hold = null;
+		recordPacket('MOD', 'GHOST PROTECTION: server rejected', { skill: skillLabel(a.skillId) });
+		noteRefusedDuring(a);
+		sendEnd(a.skillId, 2, refusedEndLoc(a), a.w, a.id);
+		if (lastSkill === sid) lastSkill = 0;
+	}
 
 	function checkAllRefused(sid) {
 		const a = action;
@@ -2505,7 +2532,9 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		try { hook('C_CREST_DISAPPLY_ALL', 'event', () => { glyphState = {}; resetGlyphFactors('all glyphs removed'); }); } catch (e2) {}
 	}
 	hook('S_PLAYER_STAT_UPDATE', 11, (event) => {
-		if (!enabled || !event.attackSpeed) return;
+		// also while switched off: otherwise the attack speed is stale after switching back on
+		if (!event.attackSpeed) return;
+		aspdKnown = true;
 
 		aspd = (event.attackSpeedBonus + event.attackSpeed) / (DEF.ASPD_BASE || event.attackSpeed);
 	});
@@ -2647,7 +2676,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		model = opts.initialState.model;
 		job = (model - 10101) % 100;
 		enabled = job === JOB && opts.initialState.enabled !== false;
-		if (opts.initialState.aspd) aspd = opts.initialState.aspd;
+		if (opts.initialState.aspd) { aspd = opts.initialState.aspd; aspdKnown = true; }
 		if (opts.initialState.glyphState) glyphState = Object.assign({}, opts.initialState.glyphState);
 	}
 
@@ -2972,6 +3001,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			job = state.job;
 			if (state.player) player = toPlayer(state.player);
 			aspd = state.aspd || 1;
+			aspdKnown = Boolean(state.aspd);
 			glyphState = state.glyphState || {};
 			partyIds = new Set(state.partyIds || []);
 			partyByPlayer = new Map(state.partyByPlayer || []);
