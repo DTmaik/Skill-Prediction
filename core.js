@@ -252,6 +252,14 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	let aspd = 1;
 	// false until a stat update (or the saved state) gave the real attack speed: after a reload the first own server stage gives it
 	let aspdKnown = false;
+	// silence: the server refuses with the skill category message (@36). A refused skill group is no longer shown in advance; two
+	// refused groups = silenced, then only what the server still takes (basic attack) is shown. Over when the server takes a refused
+	// group again or no refusal came for SILENCE_HOLD_MS (every new refusal renews it)
+	const SILENCE_HOLD_MS = 3000;
+	let categoryFailAt = 0;
+	const silenceRefused = new Map();
+	const silenceAllowed = new Set();
+	let silenceAllUntil = 0;
 	const P115 = Boolean(dispatch && dispatch.isP115); // OSTO 115 hybrid client (see p115.js)
 	const CHARGE_SYNC_MARGIN = 5;
 
@@ -1040,6 +1048,10 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 				return false;
 			}
 		}
+		if (isPlayerSkill(event.skill) && silenceBlocks(sid)) {
+			recordPacket('MOD', 'Sent without prediction (silenced)', { skill: skillLabel(sid) });
+			return;
+		}
 		if (inReaction() && isPlayerSkill(event.skill)) {
 			recordPacket('MOD', 'Sent without prediction (reaction running)', { skill: skillLabel(sid) });
 			return;
@@ -1261,6 +1273,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	hook('C_START_TARGETED_SKILL', 6, (event) => {
 		if (!predicting() || inReaction()) return;
 		const sid = getSkillId(event.skill);
+		if (silenceBlocks(sid)) { recordPacket('MOD', 'Sent without prediction (silenced)', { skill: skillLabel(sid) }); return; }
 		if (skillOff(sid)) return passOff('C_START_TARGETED_SKILL', 6, event, sid);
 		if (CLS.targeted) {
 			const verdict = CLS.targeted(event, { sid, fam: familyDef(sid) });
@@ -1548,6 +1561,10 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	function handlePress(event) {
 		if (!predicting() || (event.press && inReaction() && isPlayerSkill(event.skill))) return;
+		if (event.press && isPlayerSkill(event.skill) && silenceBlocks(getSkillId(event.skill))) {
+			recordPacket('MOD', 'Sent without prediction (silenced)', { skill: skillLabel(getSkillId(event.skill)) });
+			return;
+		}
 		const sid = getSkillId(event.skill);
 		const fam = familyDef(sid);
 		if (event.press) { flushTapUp(sid); dropStaleEchoes(sid); }
@@ -1836,6 +1853,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		const sid = getSkillId(event.skill);
 		serverAckAt[groupOf(sid)] = Date.now();
 		serverSkillAckAt[sid] = Date.now();
+		if (!event.stage) noteSilenceServerStart(sid);
 		confirmRequest(sid);
 		if (action && action.jauntMove && !action.finished && groupOf(sid) === groupOf(action.skillId)) {
 			const move = action.jauntMove;
@@ -2019,6 +2037,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	hook('S_CANNOT_START_SKILL', 4, { order: -999 }, (event) => {
 		if (!predicting()) return;
 		const sid = getSkillId(event.skill);
+		if (Date.now() - categoryFailAt <= 50) noteSilenceRefusal(sid);
 		if (action && !action.finished && action.jauntStart && (action.requestId === sid || action.skillId === sid)) action.jauntRefused = true;
 		if (req && !req.confirmed && groupOf(sid) === req.group) req.rejects++;
 
@@ -2084,6 +2103,31 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 			return false;
 		}
 	});
+
+	function silenceBlocks(sid) {
+		const now = Date.now();
+		for (const [g, at] of silenceRefused) if (now - at > SILENCE_HOLD_MS) silenceRefused.delete(g);
+		if (now >= silenceAllUntil && silenceAllowed.size) silenceAllowed.clear();
+		const g = groupOf(sid);
+		return silenceRefused.has(g) || (now < silenceAllUntil && !silenceAllowed.has(g));
+	}
+	function noteSilenceRefusal(sid) {
+		const now = Date.now();
+		silenceRefused.set(groupOf(sid), now);
+		let n = 0;
+		for (const at of silenceRefused.values()) if (now - at <= SILENCE_HOLD_MS) n++;
+		if (n >= 2 || now < silenceAllUntil) silenceAllUntil = now + SILENCE_HOLD_MS;
+		recordPacket('MOD', 'Skill category refused (silence): no longer shown in advance', { skill: skillLabel(sid), all: now < silenceAllUntil });
+	}
+	function noteSilenceServerStart(sid) {
+		const g = groupOf(sid);
+		if (silenceRefused.has(g) && Date.now() - silenceRefused.get(g) <= SILENCE_HOLD_MS) {
+			silenceRefused.clear(); silenceAllowed.clear(); silenceAllUntil = 0;
+			recordPacket('MOD', 'Silence over: the server takes the refused skill again', { skill: skillLabel(sid) });
+			return;
+		}
+		if (Date.now() < silenceAllUntil) silenceAllowed.add(g);
+	}
 
 	function endRejected(a, sid) {
 		a.finished = true;
@@ -2602,6 +2646,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	}
 	tryHookMain('S_SYSTEM_MESSAGE', 1, (event) => {
 		if (!predicting()) return;
+		if (/^@36(\u000b|$)/.test(String(event.message || ''))) categoryFailAt = Date.now();
 		if (retryEchoPending() && isSkillFailMessage(event.message)) {
 			recordPacket('S->C', 'S_SYSTEM_MESSAGE [BLOCKED: answer to a retry copy]', { message: event.message });
 			return false;
@@ -2613,6 +2658,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	function resetState() {
 		currentClientActionId = null;
+		silenceRefused.clear(); silenceAllowed.clear(); silenceAllUntil = 0; categoryFailAt = 0;
 		passthroughIds.clear();
 		if (action) clearActionTimers(action);
 		action = null;
