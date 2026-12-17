@@ -2175,7 +2175,10 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	}
 
 	hook('S_INSTANT_MOVE', 3, (event) => {
-		if (enabled && event.gameId === cid) noteRealLoc(event.loc);
+		if (enabled && event.gameId === cid) {
+			noteRealLoc(event.loc);
+			recordPacket('S->C', 'S_INSTANT_MOVE (server moves you)', { loc: fmtLoc(event.loc) });
+		}
 		if (!predicting() || event.gameId !== cid) return;
 		if (Date.now() < jauntMoveBlockUntil) {
 			jauntMoveBlockUntil = 0;
@@ -2583,8 +2586,20 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		aspd = (event.attackSpeedBonus + event.attackSpeed) / (DEF.ASPD_BASE || event.attackSpeed);
 	});
 	let lastPlayerLocAt = 0;
+	// movement in the bug report, thinned so it does not push the skills out: every change of the movement type (start, stop, jump,
+	// fall), every big height change, otherwise at most one per second while walking
+	let moveRecAt = 0, moveRecType = -1, moveRecZ = null, notifyRecAt = 0;
+	function recordMove(event) {
+		const now = Date.now();
+		const z = event.loc ? event.loc.z : 0;
+		const changed = event.type !== moveRecType || moveRecZ === null || Math.abs(z - moveRecZ) > 50;
+		if (!changed && now - moveRecAt < 1000) return;
+		moveRecAt = now; moveRecType = event.type; moveRecZ = z;
+		recordPacket('C->S', 'C_PLAYER_LOCATION', { type: event.type, loc: fmtLoc(event.loc), dest: fmtLoc(event.dest), w: Math.round((event.w || 0) * 100) / 100 });
+	}
 	hook('C_PLAYER_LOCATION', 5, (event) => {
 		if (!enabled) return;
+		recordMove(event);
 		noteRealLoc(event.loc);
 		if (event.type === 0 || event.type === 1) lastMoveAt = Date.now();
 		lastPlayerLocAt = Date.now();
@@ -2599,6 +2614,10 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	let notifySeq = 0;
 	hook('C_NOTIFY_LOCATION_IN_ACTION', 4, (event) => {
 		if (!enabled) return;
+		if (Date.now() - notifyRecAt >= 250) {
+			notifyRecAt = Date.now();
+			recordPacket('C->S', 'C_NOTIFY_LOCATION_IN_ACTION', { skill: skillLabel(getSkillId(event.skill)), loc: fmtLoc(event.loc) });
+		}
 		noteRealLoc(event.loc);
 		realClientLoc = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
 		let clamped = false;
@@ -2864,7 +2883,7 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		for (let i = 0; i < extra.length; i += 3) sendChat(`${DEF.CLASS_LABEL}: ${extra.slice(i, i + 3).join(' | ')}`);
 	}
 
-	const MAX_BUG_LOG_ENTRIES = 300;
+	const MAX_BUG_LOG_ENTRIES = 400;
 	const BUG_DIR_PATH = path.join(modDir, 'bug_reports');
 	const OLD_LATEST_PATH = path.join(modDir, 'bug_report_latest.log'); // written by older versions, removed on the next report
 	const packetRingBuffer = [];
