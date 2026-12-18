@@ -2622,7 +2622,10 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		realClientLoc = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
 		let clamped = false;
 		const la = action;
-		if (la && la.limitEnd && Math.hypot(event.loc.x - la.start.x, event.loc.y - la.start.y) > Math.hypot(la.limitEnd.x - la.start.x, la.limitEnd.y - la.start.y) + 5) {
+		// only reports of the skill the server shortened (while it runs or just after): an unpredicted skill later (a turned Teleport
+		// Jaunt) would else be pulled back to that old point, and the server puts you there
+		const ownReport = la && groupOf(getSkillId(event.skill)) === groupOf(la.skillId) && (!la.finished || Date.now() - (la.endAt || 0) < 1000);
+		if (ownReport && la.limitEnd && Math.hypot(event.loc.x - la.start.x, event.loc.y - la.start.y) > Math.hypot(la.limitEnd.x - la.start.x, la.limitEnd.y - la.start.y) + 5) {
 			event.loc = { x: la.limitEnd.x, y: la.limitEnd.y, z: event.loc.z };
 			clamped = true;
 		}
