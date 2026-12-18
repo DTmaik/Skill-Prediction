@@ -47,9 +47,10 @@ const FAMILIES = {
 
 	11: { key: 'shadowLash', mode: 'custom', subs: [0], serverSubs: [1, 2, 3], selfLock: 0, retry: false },
 
-	// after Cable Step the server plays the normal Shadow Burst (never a chain version); a Cable Step hit raises the attack
-	// speed itself for it (stat update with the buff), so no extra bonus here
-	12: { key: 'shadowBurst', keys: { 1: 'shadowBurst2' }, mode: 'simple', subs: [0], serverSubs: [1], selfLock: 500 },
+	// pressed while the server still plays Cable Step it answers with the chain version (sub 30), after its end with the normal one;
+	// a few ms decide, so we always show the normal one and take the chain answer as ours (same length, same speed). A Cable Step
+	// hit raises the attack speed itself (stat update with the buff), so no extra bonus here
+	12: { key: 'shadowBurst', keys: { 1: 'shadowBurst2' }, mode: 'simple', subs: [0], serverSubs: [1, 30], selfLock: 500 },
 	13: { key: 'soulReversal', mode: 'simple' },
 	14: { key: 'retaliate', mode: 'passthrough' },
 	// the counter attack after a hit (sub 80, moves you to the attacker) is started by the server only: shown when it comes
