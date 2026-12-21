@@ -101,7 +101,7 @@ module.exports = {
 		NO_MOTE_CANCEL: true,
 		NO_MOTE_CANCEL_DESCRIPTION: "Moving can no longer cancel Arun's Vitae / Arun's Tears before the mote was thrown. A move cancel is held back and sent right after the throw (!mystic motes)",
 		NO_LASH_CANCEL: true,
-		NO_LASH_CANCEL_DESCRIPTION: "Moving can no longer cancel Shara's Lash before the projectile was fired. A move cancel is held back and sent right after it (!mystic stun, switched together with LASH_QUICK_CANCEL)",
+		NO_LASH_CANCEL_DESCRIPTION: "Moving can no longer cancel Shara's Lash before the projectile was fired. A move cancel is held back and sent right after it (!mystic stun)",
 		BOOMERANG_FLAT_AIM: false,
 		BOOMERANG_FLAT_AIM_DESCRIPTION: 'Boomerang Pulse is always shot straight forward (in the aimed direction) instead of into the ground or the sky (!mystic boomerang)'
 	},

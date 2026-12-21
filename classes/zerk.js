@@ -643,7 +643,7 @@ function setup(api) {
 		return Math.max(0, (CYCLONE_BLOCK_FROM - arrive) / speed);
 	}
 	// P31 client: the server refuses a block in the Vampiric Blow chain (15:14) before ~1006 ms (attack speed 1.0) after its own start
-	// (auto cancel taken at 1006-1012). The client lets the block out right at that point of our animation, so it reaches the server
+	// (a block was taken at 1006-1012). The client lets the block out right at that point of our animation, so it reaches the server
 	// a few ms early now and then (refused at ~1007): the server stays in the chain, the next skills would be shown wrong. Held like the others.
 	function vampChainBlockWait() {
 		const a = running();
