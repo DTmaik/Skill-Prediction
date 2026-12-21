@@ -33,6 +33,7 @@ const DEFAULT_SKILLS = {
 
 const RETRY = [35, 75];
 const NO_CHAIN = [{ from: [], sub: 30 }];
+const BACKSTEP_FIXED = 652;
 
 const FAMILIES = {
 	1: { key: 'combo', mode: 'combo', subs: [0, 1, 2], selfLock: 0, retry: false },
@@ -184,6 +185,8 @@ function setup(api) {
 	// 115 client: the server refused the block in a chained Wallop (25:30) arriving at ~1185 and took it at 1193 / 1200
 	// (attack speed 1.0). One refusal ended Wallop only on our side and shifted the next skills (ghost block / Shield Barrage hit 2).
 	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
+	// servers with timings of their own
+	const ALT_TIMING = (() => { try { const p = Number((api.dispatch.dispatch || api.dispatch).protocolVersion); return p >= 289000 && p < 300000; } catch (e) { return false; } })();
 	const WALLOP_CHAIN_BLOCK_POINT = 1205;
 	const blockSeed = (id) => {
 		if (groupOf(id) === 18 && subOf(id) === 0) return 400;
@@ -334,6 +337,9 @@ function setup(api) {
 	const chainFrom = (list) => { const s = sourceSkill(); return Boolean(s && api.matchesAny(plain(s), list)); };
 
 	const chainOk = (sid, list) => chainExists(baseOf(sid) + 30) && chainFrom(list);
+	// some servers: Spring Attack and Wallop are no chain of Lockdown Blow (it ignores them during it and plays it to its end)
+	const springFrom = () => (ALT_TIMING ? SPRING_CHAIN_FROM.filter(x => x !== 21) : SPRING_CHAIN_FROM);
+	const wallopFrom = () => (ALT_TIMING ? WALLOP_CHAIN_FROM.filter(x => x !== 21) : WALLOP_CHAIN_FROM);
 
 	// how far the server runs behind our animation (its start minus ours minus ping)
 	function serverLag(ours) {
@@ -547,11 +553,11 @@ function setup(api) {
 		const g = groupOf(sid);
 		if (canInterrupt(g)) return true;
 		if (g === 3) return chainOk(sid, ONSLAUGHT_CHAIN_FROM);
-		if (g === 13) return chainOk(sid, SPRING_CHAIN_FROM);
+		if (g === 13) return chainOk(sid, springFrom());
 		if (g === 21) return chainOk(sid, LOCKDOWN_CHAIN_FROM);
 		if (g === 5) return chainOk(sid, BASH_CHAIN_FROM);
 		if (g === 10) return chainOk(sid, DEB_CHAIN_FROM);
-		if (g === 25) return chainOk(sid, WALLOP_CHAIN_FROM);
+		if (g === 25) return chainOk(sid, wallopFrom());
 		return false;
 	}
 
@@ -655,6 +661,8 @@ function setup(api) {
 	const cls = {
 		skillSpeed(sid) {
 			const g = groupOf(sid);
+			// some servers: Backstep always at speed 1.0 (attack speed does not count there)
+			if (ALT_TIMING && g === 26) return 1 / (api.aspd() || 1);
 			if (g === 3) {
 				const guess = Date.now() - sbPressedAt < api.estimateRtt() + 80 && ONSLAUGHT_GLYPHS.some(api.isGlyph);
 				if (api.hasAbnormal(ABN_ONSLAUGHT_SPEED) || guess) return ONSLAUGHT_GLYPH_SPEED;
@@ -664,6 +672,8 @@ function setup(api) {
 			return 1;
 		},
 		durationFactor(sid) {
+			// some servers: Backstep 649-654 ms from its start to its end (fixed speed)
+			if (ALT_TIMING && groupOf(sid) === 26) return BACKSTEP_FIXED / (api.skills.backstep.duration || BACKSTEP_FIXED);
 			if (at(sid, 18, 0) && race() === 2) {
 				const d = api.skills.shieldBarrage;
 				return d.duration > 0 && d.durationRace2 > 0 ? d.durationRace2 / d.duration : 1;
@@ -687,6 +697,11 @@ function setup(api) {
 			}
 
 			if (ours) {
+				// some servers: not shown during Lockdown Blow (they ignore them there), the press still goes out unchanged
+				if (ALT_TIMING && (g === 13 || g === 25) && groupOf(ours.skillId) === 21) {
+					api.recordPacket('MOD', 'Not predicted (the server ignores it during Lockdown Blow)', { skill: api.skillLabel(sid) });
+					return 'pass';
+				}
 				if (g === 13 && !api.matchesAny(plain(ours.skillId), SPRING_AFTER)) return 'drop';
 				if (g === 3 && (!api.matchesAny(plain(ours.skillId), ONSLAUGHT_AFTER) || rg === 8)) return 'drop';
 				if (g === 25 && !api.matchesAny(plain(ours.skillId), WALLOP_AFTER)) return 'drop';
@@ -800,7 +815,7 @@ function setup(api) {
 				return 'done';
 			}
 			if (g === 13) {
-				predictChained(event, info, 'springAttack', allowChain && chainOk(sid, SPRING_CHAIN_FROM));
+				predictChained(event, info, 'springAttack', allowChain && chainOk(sid, springFrom()));
 				return 'done';
 			}
 			if (g === 18) {
@@ -812,7 +827,7 @@ function setup(api) {
 				return 'done';
 			}
 			if (g === 25) {
-				const chain = allowChain && chainOk(sid, WALLOP_CHAIN_FROM);
+				const chain = allowChain && chainOk(sid, wallopFrom());
 				predictChained(event, info, 'wallop', chain);
 				return 'done';
 			}

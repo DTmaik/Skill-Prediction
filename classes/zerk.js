@@ -17,6 +17,8 @@ const DEFAULT_SKILLS = {
 	// distance: the server moves 249-250 units (done by ~740 ms at attack speed 1.19)
 	leapingStrike: { name: 'Leaping Strike', duration: 2250, distance: 250 },
 	unchainedAnger: { name: 'Unchained Anger', stages: [1012, 532] },
+	// skill 42 (not on every server): two stages like Unchained Anger, server stage 1 at ~1006 and the end at ~1575 (attack speed 1.0)
+	enrage: { name: 'Enrage', stages: [1006, 569] },
 	retaliate: { name: 'Retaliate' },
 	vampiricBlow: { name: 'Vampiric Blow', chargeStages: [800, 800, 800], releaseDuration: 1950, distance: 87 },
 	fearsomeShout: { name: 'Fearsome Shout', stages: [720, 1400] },
@@ -53,6 +55,14 @@ const RAZE_AFTER_VAMP_MIN = 700;
 // request, slower server) the chain was sent too early, the server stayed in Raze and only the client's own new press ~450 ms later
 // got Flatten through - SP ran ~550 ms ahead of the server from there on.
 const FLATTEN_AFTER_RAZE_MIN = 500;
+// some servers: Raze and Flatten are ignored during the whole Vampiric Blow chain (still ignored at ~1450 of its ~1907, attack
+// speed 1.0; it always ran to its end) - only Axe Block cuts it. So they wait for its end there.
+const VAMP_CHAIN_END = 1930;
+// the same for Raze / Flatten during the Thunder Strike and Cyclone releases: ignored there, the server plays them to their end
+// (Thunder Strike release ~1740); fallback when the action length is unknown
+const TS_RELEASE_END = 1740;
+// there Raze / Flatten are no chain of these (Vampiric Blow chain, Thunder Strike release, Cyclone release)
+const noChainSrc = (id) => { const g = Math.floor(id / 10000), s = id % 100; return (g === 15 && s === 14) || (g === 3 && s >= 10 && s <= 14) || (g === 10 && s >= 10 && s <= 13); };
 
 const FAMILIES = {
 	1: { key: 'combo', mode: 'combo', subs: [0, 1, 2, 3], retry: [35, 75], selfLock: 100, cancelOnlyBy: [1, 2, 25], locks: [LOCK_TS] },
@@ -74,7 +84,9 @@ const FAMILIES = {
 	9: { key: 'triumphantShout', mode: 'simple', fixedSpeed: true, retry: [35, 75] },
 	10: Object.assign({ key: 'cyclone' }, CHARGE),
 	11: { key: 'leapingStrike', mode: 'simple', retry: false, locks: [LOCK_TS] },
-	12: { key: 'unchainedAnger', mode: 'stages', retry: [35, 75], selfLock: 0, locks: [{ skill: '19:0', ms: 'duration' }] },
+	// 12:31 = Unchained Anger in the tank stance (the client asks for it directly)
+	12: { key: 'unchainedAnger', mode: 'stages', subs: [0, 31], retry: [35, 75], selfLock: 0, locks: [{ skill: '19:0', ms: 'duration' }] },
+	42: { key: 'enrage', mode: 'stages', retry: [35, 75], selfLock: 0 },
 	13: { key: 'retaliate', mode: 'passthrough' },
 	15: Object.assign({ key: 'vampiricBlow', dropWhileCharging: true, extraSubs: { 14: { prop: 'releaseDuration' } }, locks: [LOCK_TS] }, CHARGE),
 	16: { key: 'fearsomeShout', mode: 'stages', fixedSpeed: true, retry: [35, 75], selfLock: 0 },
@@ -185,10 +197,13 @@ function setup(api) {
 	let vampReadyAt = 0;
 	let cycloneCdUntil = 0;
 	let fakeCycloneSlow = false;
+	let statVersion = 11; // S_PLAYER_STAT_UPDATE definition used for the Cyclone slow
 	let lastStatPacket = null;
 	let blockHeld = false;
 	let vbHeld = false;
 	const P115 = Boolean(api.dispatch && api.dispatch.isP115); // OSTO 115 hybrid client (see p115.js)
+	// servers with timings of their own
+	const ALT_TIMING = (() => { try { const p = Number((api.dispatch.dispatch || api.dispatch).protocolVersion); return p >= 289000 && p < 300000; } catch (e) { return false; } })();
 	let p115ChainAt = 0;
 	const FLATTEN_BLOCK_FROM = 1770;
 	const FLATTEN_TANK_BLOCK_FROM = 1060; // tank stance chain 4:31: the client lets the block out at ~1046
@@ -214,6 +229,7 @@ function setup(api) {
 	const flurry = () => (FLURRY_ABNORMALS.some(id => api.hasAbnormal(id)) ? 0.2 : 0);
 	const anyGlyph = (list) => list.some(id => api.isGlyph(id));
 	const running = () => { const a = api.action(); return a && !a.finished ? a : null; };
+	let noChainUntil = 0;
 	const runningIs = (g, ...subs) => { const a = running(); return Boolean(a && at(a.skillId, g, ...subs)); };
 	const vampChainRunning = () => runningIs(15, 14);
 	const vampReady = () => Date.now() >= vampReadyAt;
@@ -254,14 +270,14 @@ function setup(api) {
 			if (!c || groupOf(c.skillId) !== 10 || c.released || fakeCycloneSlow) return;
 			fakeCycloneSlow = true;
 			api.dispatch.toClient('S_ABNORMALITY_BEGIN', 3, { target: api.cid(), source: 0n, id: 900300, duration: 2147483647, unk: 0, stacks: 1 });
-			if (lastStatPacket) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', 11, Object.assign({}, lastStatPacket, { runSpeedBonus: lastStatPacket.runSpeedBonus - 145 }));
+			if (lastStatPacket) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', statVersion, Object.assign({}, lastStatPacket, { runSpeedBonus: lastStatPacket.runSpeedBonus - 145 }));
 		}, 45);
 	}
 	function removeCycloneSlow() {
 		if (!fakeCycloneSlow) return;
 		fakeCycloneSlow = false;
 		api.dispatch.toClient('S_ABNORMALITY_END', 1, { target: api.cid(), id: 900300 });
-		if (lastStatPacket) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', 11, lastStatPacket);
+		if (lastStatPacket) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', statVersion, lastStatPacket);
 	}
 
 	function closeVampWindow() {
@@ -538,9 +554,12 @@ function setup(api) {
 		if (id === 24170) { api.clearTimeout(razeTimer); razeGlyph = 0; }
 		if (id === 900300) fakeCycloneSlow = false;
 	});
-	api.hook('S_PLAYER_STAT_UPDATE', 11, { order: -10 }, (event) => {
+	const onStats = (event) => {
 		if (event.runSpeedBonus >= 0 && !fakeCycloneSlow) lastStatPacket = Object.assign({}, event);
-	});
+	};
+	// here the packet has one more field at its end than version 11: our Cyclone slow (sent when the charge starts) was too short for the client
+	if (ALT_TIMING) { try { api.hook('S_PLAYER_STAT_UPDATE', 12, { order: -10 }, onStats); statVersion = 12; } catch (e) {  } }
+	if (statVersion === 11) api.hook('S_PLAYER_STAT_UPDATE', 11, { order: -10 }, onStats);
 
 	api.hook('S_START_COOLTIME_SKILL', 3, { order: -10 }, (event) => {
 		if (!api.enabled()) return;
@@ -680,6 +699,8 @@ function setup(api) {
 	return {
 		resolveId,
 		forcedChain(fam) {
+			// some servers: after the Vampiric Blow chain the server plays the normal Raze (behind the block or after the chain end)
+			if (fam && fam.key === 'raze' && Date.now() < noChainUntil) return false;
 			if (fam && fam.key === 'raze' && api.hasAbnormal(ABN_AXE_COUNTER_READY)) return fam.chains[0];
 			return null;
 		},
@@ -697,6 +718,11 @@ function setup(api) {
 		start(event, info) {
 			const sid = info.sid;
 			const g = groupOf(sid);
+			if (ALT_TIMING && (g === 25 || g === 4)) {
+				const pa = running();
+				const sv = api.serverActive();
+				if ((pa && noChainSrc(pa.skillId)) || (sv && noChainSrc(sv.id))) noChainUntil = Date.now() + 100;
+			}
 			if (pendingBlock && !sendingHeldBlock) {
 				pendingBlock.next.push({ name: info.name, version: info.version, event: api.copyEvent(event) });
 				api.recordPacket('MOD', 'Skill queued behind the held block', { skill: api.skillLabel(sid) });
@@ -731,7 +757,9 @@ function setup(api) {
 
 		predicted(sid, a) {
 			const g = groupOf(sid);
-			const aspd = api.aspd();
+			// the chain window runs with the release itself: it is 25 % faster with the Raze glyph buff (24170) - with the bare attack
+			// speed the window opened ~50 ms late and a Vampiric Blow pressed in that gap was shown as a normal charge
+			const aspd = (a && a.speed) || api.aspd();
 			if (g === 3 && (subOf(sid) === 13 || subOf(sid) === 14)) {
 				const d = api.skills.thunderStrike;
 				openVampWindow(sid, d.vampWindowStart / aspd, (d.releaseDuration - d.vampWindowStart) / aspd + d.vampWindowExtra);
@@ -760,10 +788,13 @@ function setup(api) {
 		requestDelay(sid) {
 			const g = groupOf(sid);
 			let min = 0, from = null;
-			if (g === 25) { min = RAZE_AFTER_VAMP_MIN; from = (id) => at(id, 15, 14); }
+			const a = api.action();
+			const vampChain = (id) => at(id, 15, 14);
+			const actionEnd = () => (a && vampChain(a.skillId) ? VAMP_CHAIN_END : ((a && a.normDuration) || TS_RELEASE_END));
+			if (g === 25) { min = ALT_TIMING ? actionEnd() : RAZE_AFTER_VAMP_MIN; from = ALT_TIMING ? noChainSrc : vampChain; }
+			else if (g === 4 && ALT_TIMING && a && noChainSrc(a.skillId)) { min = actionEnd(); from = noChainSrc; }
 			else if (g === 4) { min = FLATTEN_AFTER_RAZE_MIN; from = (id) => groupOf(id) === 25; }
 			else return 0;
-			const a = api.action();
 			if (!a || a.finished || !from(a.skillId)) return 0;
 			const sv = api.serverActive();
 			// the server starts it at the earliest one round trip after its request went out (held requests go out later)

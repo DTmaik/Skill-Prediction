@@ -466,8 +466,9 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 	}
 	const formatState = (s) => (s ? '<font color="#00FF88">ON</font>' : '<font color="#FF5555">OFF</font>');
 
-	function tryHookMain(name, version, cb) {
-		try { hook(name, version, cb); } catch (e) {  }
+	function tryHookMain(name, version, opts, cb) {
+		if (typeof opts === 'function') { cb = opts; opts = null; }
+		try { if (opts) hook(name, version, opts, cb); else hook(name, version, cb); } catch (e) {  }
 	}
 
 	function skillLabel(id) {
@@ -746,7 +747,9 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 
 	function chainSource(fam) {
 		// the class may know the server does the chain anyway (Berserker: Raze while the Axe Counter ready buff is on)
+		// false: the server plays the normal skill here even after a chain source (Berserker: Raze after the Vampiric Blow chain on some servers)
 		const forced = CLS.forcedChain ? CLS.forcedChain(fam) : null;
+		if (forced === false) return null;
 		if (forced) return forced;
 		for (const ch of (fam.chains || [])) {
 			if (matchesAny(prevSkill, ch.from) && sourceStillRunning(prevSkill)) return ch;
@@ -2469,7 +2472,8 @@ module.exports = function createPrediction(dispatch, DEF, opts) {
 		}
 	}
 
-	tryHookMain('S_CREST_MESSAGE', 2, (event) => {
+	// order -1000: reset popup mods (skill-resets) block the server reset message; their hooks are older than ours (we hook at login)
+	tryHookMain('S_CREST_MESSAGE', 2, { order: -1000 }, (event) => {
 		if (!enabled || event.type !== 6) return;
 		const g = groupOf(Number(getSkillId(event.skill)));
 		for (const k of Object.keys(cooldownUntil)) if (groupOf(Number(k)) === g) delete cooldownUntil[k];

@@ -21,8 +21,8 @@ for (const file of CLASS_FILES) {
 	}
 }
 
-// first start on the 115 client: take the P31 class settings and learned values (data/<class>/*.json) as starting point
-function seedP115Data(from, to) {
+// first start with a data folder of its own: take the class settings and learned values of data/<class>/*.json as starting point
+function seedClientData(from, to) {
 	if (fs.existsSync(to)) return;
 	try {
 		fs.mkdirSync(to, { recursive: true });
@@ -35,9 +35,9 @@ function seedP115Data(from, to) {
 				if (f.endsWith('.json') && fs.statSync(path.join(src, f)).isFile()) fs.copyFileSync(path.join(src, f), path.join(dst, f));
 			}
 		}
-		console.log('[Skill-Prediction] 115 client: settings and learned values copied from data/ to data-p115/');
+		console.log(`[Skill-Prediction] settings and learned values copied from data/ to ${path.basename(to)}/`);
 	} catch (e) {
-		console.error('[Skill-Prediction] data-p115/ could not be prepared:', e);
+		console.error(`[Skill-Prediction] ${path.basename(to)}/ could not be prepared:`, e);
 	}
 }
 
@@ -48,17 +48,20 @@ module.exports = function SkillPrediction(dispatch) {
 	// Class settings / learned values of the 115 client live in data-p115/<class>/ (first start: copied from data/), so the two clients
 	// never overwrite each other's learned values. data/shared.json (ping, omni keys) is used by both.
 	const P115 = p115.isP115(dispatch);
-	// client of the bug report: the OSTO 115 hybrid client is the 64-bit one, the P31 client is 32-bit
+	// client of the bug report: the OSTO 115 hybrid client is the 64-bit one, all others are 32-bit
+	const PROTOCOL = (() => { try { return Number((dispatch.dispatch || dispatch).protocolVersion) || 0; } catch (e) { return 0; } })();
+	// servers with timings of their own: their learned values stay apart (data-alt/<class>/, first start copied from data/)
+	const ALT_TIMING = !P115 && PROTOCOL >= 289000 && PROTOCOL < 300000;
 	const CLIENT = {
-		name: P115 ? '64-bit (OSTO 115 hybrid client)' : '32-bit (P31 client)',
-		protocol: (() => { try { return Number((dispatch.dispatch || dispatch).protocolVersion) || 0; } catch (e) { return 0; } })()
+		name: P115 ? '64-bit (OSTO 115 hybrid client)' : ALT_TIMING ? '32-bit client' : '32-bit (P31 client)',
+		protocol: PROTOCOL
 	};
 	if (P115) {
 		dispatch = p115.wrap(dispatch, (msg) => console.log(`[Skill-Prediction] 115 client: ${msg}`));
 		console.log('[Skill-Prediction] 115 client detected - packets are translated, data in data-p115/');
 	}
-	const DATA_ROOT = path.join(__dirname, P115 ? 'data-p115' : 'data');
-	if (P115) seedP115Data(path.join(__dirname, 'data'), DATA_ROOT);
+	const DATA_ROOT = path.join(__dirname, P115 ? 'data-p115' : ALT_TIMING ? 'data-alt' : 'data');
+	if (P115 || ALT_TIMING) seedClientData(path.join(__dirname, 'data'), DATA_ROOT);
 
 	(function loadLocalDefinitions() {
 		if (P115) return; // only needed for the P31 protocol (packets do not exist on the 115 client)
