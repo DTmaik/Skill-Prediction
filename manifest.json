@@ -2,7 +2,7 @@
     "files": {
         "C_CANCEL_LOCKON_TARGET.1.def": "6c93ae2adad459141faf8367b824c99d395d5b4a08a41fa8c52fabf419aa4fbc",
         "C_CREST_DISAPPLY_ALL.1.def": "75b5fa138240e5eb7d2eca8778e5e3d3d3450c46dfb8ef860e00f7456ab4f2b8",
-        "README.md": "de30870ed61cf37b5111328fe019b306d3152e8f96e57d6d4d5f72c8c124fb97",
+        "README.md": "76d1904a20ffc17755e07baaa89c28e1b9a21430192a9b3a87eed589509c681e",
         "bosssync.js": "3d6f46b8f8f2576d3009a7d02f22285ee1ac615341902965f025cb49ddab51aa",
         "classes/archer.js": "76b2378a6d0111bf138920be38d882e2a11b2d45180e893a1a0119553f018259",
         "classes/gunner.js": "55fc94adcca11d339e502a2553a979dcb68828be1193fc91150b9f541eee358d",
@@ -16,7 +16,7 @@
         "classes/zerk.js": "e27b170d506b41a118b8d026cae3a9173ce84b593a2c8fe2844a552fbf2fe649",
         "core.js": "a250fb6d4a1b25b57e0af37e3f0144642cd8368892d3df76843e78b2073976a5",
         "index.js": "c1b0d1a8458bdd0b7a72e46f06821780b620d26f447e0e3443d74bbd2527fdb0",
-        "module.json": "adb36dfdb75c7803d841463e67151b4365a82ea60a432e460a6dd694e2a54df0",
+        "module.json": "b3b4e61683506bf8d92e5c6321d98a87bd0f468d00ed804d5fe9de861e355de0",
         "node_modules/iohook/index.js": "86aaa0b6f4367cca407c89a58958bec8b04c226025941ca6dd02c211ac77dd55",
         "node_modules/iohook/package.json": "352cd3c01d27d3709300119b28ec970eb673d345850b32beb4b03ccf4721f8ec",
         "node_modules/iohook/res/85/iohook.node": "f41e3b43aa5afe62b218adbce51d2f3ed9fee96442fed164d7d21ee9168dcfe4",

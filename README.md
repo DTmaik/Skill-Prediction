@@ -1,10 +1,10 @@
 # Skill-Prediction
 
-Skill prediction for TERA Patch 31. Your skills play the moment you press them.
+A TERA Toolbox mod for Classic TERA. Your skills play the moment you press them.
 One mod for all supported classes, it picks the right one when you log in.
 
 Made mainly for the [OSTO](https://oldschool.to/) server. It should also work on other
-Patch 31 servers, but it was not tested there.
+Classic TERA servers.
 
 **64-bit client:** works too, the mod detects it on its own (its settings are kept separately in `data-p115`). Not everything has been tested on it yet.
 

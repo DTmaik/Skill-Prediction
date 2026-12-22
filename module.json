@@ -1,7 +1,7 @@
 {
 	"name": "Skill-Prediction",
 	"author": "DTmaik",
-	"description": "Skill-Prediction for Patch 31 (all classes in one mod).",
+	"description": "Skill-Prediction for Classic TERA (all classes in one mod).",
 	"readmePath": "./README.md",
 	"disableAutoUpdate": false,
 	"options": {
