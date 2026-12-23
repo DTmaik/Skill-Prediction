@@ -81,6 +81,7 @@ module.exports = {
 	DATA_DIR: 'mystic',
 	NAME: 'Mystic-SP',
 	CMD: 'mystic',
+	OLD_SWITCH_NAMES: { arunscleansingtouch: 'arunscleansing' },
 	CLASS_LABEL: 'Mystic',
 	JOB: 7,
 	AUTHORS: 'DTmaik',
@@ -93,17 +94,17 @@ module.exports = {
 	FAMILIES,
 	GLYPHS,
 	PARTY_LOCK_GROUPS,
-	// blind copies of a start request (the server ignores one that arrives a few ms before its previous skill ends): 3 instead of the
-	// core default of 6 - with 6 every press reached the server 3-6 times, which server anti-cheat tools read as packet spam
+	// copies of a start request (the server ignores one that comes a few ms too early): 3 instead of 6, more looks like packet spam to
+	// anti-cheat tools
 	RETRY_DELAYS: [35, 75, 115],
 	SPEED_ABNORMALS: {},
 	EXTRA_CONFIG: {
 		NO_MOTE_CANCEL: true,
-		NO_MOTE_CANCEL_DESCRIPTION: "Moving can no longer cancel Arun's Vitae / Arun's Tears before the mote was thrown. A move cancel is held back and sent right after the throw (!mystic motes)",
+		NO_MOTE_CANCEL_DESCRIPTION: "Moving no longer cancels Arun's Vitae / Arun's Tears before the mote is out. The cancel is sent right after the throw (!mystic motes)",
 		NO_LASH_CANCEL: true,
-		NO_LASH_CANCEL_DESCRIPTION: "Moving can no longer cancel Shara's Lash before the projectile was fired. A move cancel is held back and sent right after it (!mystic stun)",
+		NO_LASH_CANCEL_DESCRIPTION: "Moving no longer cancels Shara's Lash before the projectile is out. The cancel is sent right after it (!mystic stun)",
 		BOOMERANG_FLAT_AIM: false,
-		BOOMERANG_FLAT_AIM_DESCRIPTION: 'Boomerang Pulse is always shot straight forward (in the aimed direction) instead of into the ground or the sky (!mystic boomerang)'
+		BOOMERANG_FLAT_AIM_DESCRIPTION: 'Boomerang Pulse always flies straight ahead where you aim, never into the ground or the sky (!mystic boomerang)'
 	},
 	COMMANDS: {
 		motes: { key: 'NO_MOTE_CANCEL', label: 'No mote cancel' },

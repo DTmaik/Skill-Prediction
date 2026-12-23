@@ -11,7 +11,7 @@ const DEFAULT_SKILLS = {
 	battleCry91: { name: 'Infuriate (59100)', duration: 3430 },
 	deathFromAbove: { name: 'Death From Above', duration: 2020 },
 	poisonBlade: { name: 'Poison Blade', duration: 935 },
-	leapingStrike: { name: 'Leaping Strike', duration: 1520, distance: 100 },
+	leapingStrike: { name: 'Leaping Strike', duration: 1520, distance: 250 },
 	retaliate: { name: 'Retaliate' },
 	assaultStance: { name: 'Assault Stance' },
 	defensiveStance: { name: 'Defensive Stance' },
@@ -121,11 +121,10 @@ const LAG_HOLD_MIN = 15;
 // earliest point (attack speed 1.0) the server accepts these chains; earlier requests are held
 const CHAIN_MIN = [
 	{ group: 29, from: '19:1', ms: 540 },
-	// Charging Slash follow-up -> Blade Draw: ignored at 223, taken at 241/331/420 (the ignored chain left the server
-	// ~620 ms behind, the next Evasive Roll came too early in its Poison Blade and was refused)
+	// Charging Slash follow-up -> Blade Draw
 	{ group: 29, from: '16:1', ms: 250 },
 	{ group: 30, from: '2:0', ms: 320 },
-	// Combative Strike -> Rain of Blows: the server silently ignores the chain before ~415 (413 ignored, 419 taken)
+	// Combative Strike -> Rain of Blows
 	{ group: 4, from: '18', ms: 425 }
 ];
 
@@ -208,7 +207,14 @@ function setup(api) {
 		const a = api.action();
 		const sv = api.serverActive();
 		if (!a || !a.finished || !sv || groupOf(sv.id) !== groupOf(a.skillId) || !a.speed) return -Infinity;
-		return sv.at + a.normDuration / a.speed - api.estimateRtt() - Date.now();
+		return sv.start + a.normDuration / a.speed - api.estimateRtt() - Date.now();
+	}
+	// the same for the shortest / longest it played that skill the last times
+	function serverEndRange() {
+		const busy = serverBusyLeft();
+		if (busy === -Infinity) return [busy, busy];
+		const a = api.action();
+		return api.serverLengthRange(api.serverActive().id, a.normDuration).map(len => busy + (len - a.normDuration) / a.speed);
 	}
 
 	function sourceSkill() {
@@ -222,14 +228,19 @@ function setup(api) {
 	const backstabRunning = () => Boolean(backstab && !backstab.ended && api.clientAction() === backstab.actionId);
 	const mismatch = new Set();
 
+	// a second request of these could do something: the first combo hit, Blade Draw (twice). Rising Fury ignores it
+	const noCopies = (sid) => at(sid, 1, 0) || at(sid, 29);
+	let endCopies = null; // copies of the request being held right now (see afterEnd)
 	// how long a request is held so the server does not ignore it
 	function holdDelay(sid, chain) {
 		const g = groupOf(sid);
 		if (chain || g === 2 || g === 13) return 0;
 		const prev = api.action();
 		if (!prev || !prev.finished || prev.isHold) return 0;
-		const busy = serverBusyLeft();
-		return busy + HOLD_ARRIVE_AFTER > 0 ? busy + HOLD_ARRIVE_AFTER : 0;
+		if (noCopies(sid)) return Math.max(0, serverBusyLeft() + HOLD_ARRIVE_AFTER);
+		const h = api.afterEnd(...serverEndRange());
+		endCopies = h && h.copies;
+		return h ? h.wait : 0;
 	}
 
 	// DTmaik
@@ -239,8 +250,8 @@ function setup(api) {
 		return Boolean(prev && fam && (fam.chains || []).some(ch => api.matchesAny(plain(prev.requestId || prev.skillId), ch.from)));
 	}
 
-	// a chain request the server ignored without any answer (it came before the chain point, e.g. Traverse Cut after
-	// Poison Blade, Scythe after Blade Draw): repeated every few ms while the server still plays the skill it chains from
+	// a chain request the server ignored because it came before the chain point (e.g. Traverse Cut after Poison Blade): repeated every few
+	// ms while the server still plays the skill before
 	const CHAIN_REPEAT_GAP = 50, CHAIN_REPEAT_MAX = 8, END_REPEAT_WAIT = 30;
 	let chainRepeat = null;
 	function armChainRepeat(sid, event, delay) {
@@ -255,7 +266,7 @@ function setup(api) {
 			if (!api.predicting() || api.serverAckAt(r.g) >= r.sentAt) return;
 			const sv = api.serverActive();
 			if (!sv || groupOf(sv.id) !== r.srcGroup || r.n >= CHAIN_REPEAT_MAX) return;
-			const svEnd = sv.at + r.src.normDuration / (r.src.speed || api.aspd() || 1);
+			const svEnd = sv.start + r.src.normDuration / (r.src.speed || api.aspd() || 1);
 			if (Date.now() > svEnd - rttTyp() - 20) return;
 			r.n++;
 			api.recordPacket('MOD->S', 'C_START_SKILL [chain sent again: the server ignored it (before its chain point)]', { skill: api.skillLabel(r.sid), n: r.n });
@@ -270,10 +281,8 @@ function setup(api) {
 		if (endRepeat && groupOf(getSkillId(event.skill)) === endRepeat.g) endRepeat = null;
 	});
 
-	// a request timed to reach the server right after its previous skill ends (our animation already over) can still come a few ms
-	// early when the server plays that skill longer than we do; the server then ignores it without any answer (e.g.
-	// Combative Strike 2 ms before the end of Death From Above -> ghost, the Traverse Cut after it not chained). Sent once more when the
-	// server end of that skill comes and the server has not started the request.
+	// a request for right after the previous skill can still come a few ms early when the server plays that skill longer: sent once more
+	// when its end comes and the server has not started the request
 	let endRepeat = null;
 	function armEndRepeat(sid, event, delay) {
 		endRepeat = null;
@@ -297,10 +306,17 @@ function setup(api) {
 	});
 
 	function holdAfterPredict(info, event, delay) {
-		if (!(delay > 0)) return 'done';
-		const a = api.action();
+		const a = api.action(), copies = endCopies;
+		if (copies) {
+			if (a) a.rttSampled = true; // which one the server takes is unknown: no ping sample
+			api.setLastSkill(info.sid, event);
+		}
+		if (!(delay > 0)) {
+			if (copies) api.scheduleRetries(info.name, info.version, event, copies);
+			return 'done';
+		}
 		if (a && !a.finished) a.heldUntil = Date.now() + delay;
-		api.holdRequest(info.name, info.version, event, delay);
+		api.holdRequest(info.name, info.version, event, delay, Boolean(copies), copies);
 		return 'drop';
 	}
 
@@ -319,20 +335,25 @@ function setup(api) {
 		return ours.startedAt + Math.max(0, serverLag(ours)) + rttTyp();
 	}
 
+	const chainMin = CHAIN_MIN.concat(api.rule('chainMin', [])); // more of them on some clients
 	function requestHold(sid, chain) {
 		const g = groupOf(sid);
+		endCopies = null;
 
 		const ours = running();
 		if (!ours) return holdDelay(sid, chain);
-		if (g === 2 || g === 13) return 0;
+		const cm = chainMin.find(c => c.group === g && api.matchesAny(ours.skillId, [c.from]));
+		if (g === 13 || (g === 2 && !cm)) return 0; // Evasive Roll goes out at once, only held where the server is known to refuse it
 		let delay = 0;
 		const lag = serverLag(ours);
-		if (lag > LAG_HOLD_MIN) delay = lag;
+		if (lag > LAG_HOLD_MIN && g !== 2) delay = lag;
 		const speed = ours.speed || api.aspd() || 1;
-		const cm = CHAIN_MIN.find(c => c.group === g && api.matchesAny(ours.skillId, [c.from]));
 		if (cm) {
-			const arrive = (Date.now() - serverStartOf(ours) + rttTyp()) * speed;
-			delay = Math.max(delay, (cm.ms - arrive) / speed);
+			// a speed buff that ended while the request was on its way: the server plays the skill slower than we show it
+			const sv = api.serverActive();
+			const real = sv && sv.id === ours.skillId && sv.speed > 0 ? sv.speed : speed;
+			const arrive = (Date.now() - serverStartOf(ours) + rttLow()) * real;
+			delay = Math.max(delay, (cm.ms - arrive) / real);
 		}
 		if (chain && delay > 0) {
 			const srcLeft = serverStartOf(ours) + ours.normDuration / speed - rttTyp() - Date.now();
@@ -350,6 +371,8 @@ function setup(api) {
 		const sorted = rttSamples.slice().sort((x, y) => x - y);
 		return sorted[Math.floor(sorted.length / 2)];
 	}
+	// a request that must not arrive too early: rttTyp also counts skills the server itself started a bit late
+	const rttLow = () => { const typ = rttTyp(); return Math.max(Math.min(typ, api.estimateRtt()), typ - 20); };
 	// Abdull
 	function noteRtt(event, sid) {
 		const a = running();
@@ -504,10 +527,9 @@ function setup(api) {
 		if (api.enabled()) stamina = Number(event.current);
 	});
 
-	// Vortex Slash is usable while the server has its skill category on (S_SKILL_CATEGORY 1017, sent with the Vortex buff 100400
-	// from Evasive Roll / Death from Above, off when the buff ends). While category 1023 is on (comes with buff 100700) a roll
-	// gives the buff but NOT category 1017 - the server then refuses Vortex Slash (SMT_SKILL_FAIL_CATEGORY), buff icon or not.
-	// The roll window below only covers the time until the server answered the roll; without category packets: the old buff logic.
+	// Vortex Slash works while the server has skill category 1017 on (comes with the Vortex buff 100400 from Evasive Roll / Death from
+	// Above). With category 1023 on a roll gives the buff but not 1017 and the server refuses it. The roll window only covers the time
+	// until the server answered the roll. Without category packets the buff decides
 	api.tryHook('S_SKILL_CATEGORY', 3, (event) => {
 		if (!api.enabled() || Number(event.category) !== VORTEX_CATEGORY) return;
 		vortexCat = Boolean(event.enabled);
@@ -555,8 +577,8 @@ function setup(api) {
 			const delay = requestHold(sid, chain);
 			if (chain) armChainRepeat(sid, event, delay);
 			else armEndRepeat(sid, event, delay);
-			pendingHold = delay > 0 ? { until: Date.now() + delay, at: Date.now() } : null;
-			return delay;
+			pendingHold = delay > 0 || endCopies ? { until: Date.now() + delay, at: Date.now(), copies: Boolean(endCopies) } : null;
+			return endCopies ? { wait: delay, copies: endCopies } : delay;
 		},
 
 		start(event, info) {
@@ -662,7 +684,10 @@ function setup(api) {
 		},
 		predicted(sid, a) {
 			const g = groupOf(sid);
-			if (a && pendingHold && Date.now() - pendingHold.at < 5) a.heldUntil = pendingHold.until;
+			if (a && pendingHold && Date.now() - pendingHold.at < 5) {
+				a.heldUntil = pendingHold.until;
+				if (pendingHold.copies) a.rttSampled = true; // which one the server takes is unknown: no ping sample
+			}
 			pendingHold = null;
 			// until the server answers the roll (buff + category) Vortex Slash counts as ready
 			if (g === 10 || g === 2) vortexUntil = Date.now() + (vortexCat === null ? VORTEX_WINDOW : rttTyp() * 2 + 300);
@@ -763,6 +788,7 @@ module.exports = {
 		{ key: 'deathFromAbove', prop: 'duration', old: [2033, 2010], value: 2020 },
 		{ key: 'poisonBlade', prop: 'duration', old: [833], value: 935 },
 		{ key: 'leapingStrike', prop: 'duration', old: [1533], value: 1520 },
+		{ key: 'leapingStrike', prop: 'distance', old: [100], value: 250 },
 		{ key: 'combativeStrike', prop: 'duration', old: [1083, 1088], value: 1095 },
 		{ key: 'pounce', prop: 'duration', old: [1983, 2012], value: 2005 },
 		{ key: 'traverseCut', prop: 'chainDuration', old: [2667], value: 2650 },
@@ -778,15 +804,15 @@ module.exports = {
 	],
 	EXTRA_CONFIG: {
 		DISABLE_BACKSTAB: false,
-		DISABLE_BACKSTAB_DESCRIPTION: 'Disables the Backstab prediction: Backstab then runs completely through the server (one ping later, but the camera always turns like without the mod) (!warrior backstab)',
+		DISABLE_BACKSTAB_DESCRIPTION: 'Turns off the Backstab prediction. Backstab then comes a ping later, but the camera always turns like without the mod (!warrior backstab)',
 		BD_LOCK: false,
-		BD_LOCK_DESCRIPTION: 'Blade Draw cannot be cancelled within BD_LOCK_DURATION except by Evasive Roll / Death From Above (prevents accidental cancels) (!warrior bdlock)',
+		BD_LOCK_DESCRIPTION: 'For BD_LOCK_DURATION only Evasive Roll / Death From Above can cancel Blade Draw, so you do not cancel it by accident (!warrior bdlock)',
 		BD_LOCK_DURATION: 600,
-		BD_LOCK_DURATION_DESCRIPTION: 'Blade Draw lock in ms (with BD_LOCK), shortened by attack speed like in the old script',
+		BD_LOCK_DURATION_DESCRIPTION: 'How long BD_LOCK lasts in ms, shorter with more attack speed',
 		BD_REPEAT_LOCK: true,
-		BD_REPEAT_LOCK_DESCRIPTION: 'Blade Draw pressed again right after Blade Draw (e.g. key spam after a reset) is ignored for BD_REPEAT_LOCK_TIME or until you use another skill (!warrior bdrepeat)',
+		BD_REPEAT_LOCK_DESCRIPTION: 'Ignores Blade Draw pressed again right after Blade Draw (key spam after a reset) for BD_REPEAT_LOCK_TIME or until you use another skill (!warrior bdrepeat)',
 		BD_REPEAT_LOCK_TIME: 1000,
-		BD_REPEAT_LOCK_TIME_DESCRIPTION: 'ms Blade Draw stays locked after Blade Draw (with BD_REPEAT_LOCK)',
+		BD_REPEAT_LOCK_TIME_DESCRIPTION: 'How long BD_REPEAT_LOCK lasts in ms',
 	},
 	COMMANDS: {
 		backstab: { key: 'DISABLE_BACKSTAB', label: 'Backstab prediction', invert: true },

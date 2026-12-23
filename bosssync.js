@@ -1,9 +1,6 @@
 'use strict';
-// Boss sync (same idea as the mod "no-more-boss-desyncs" by Kasea - remove that mod when you use this):
-// after every action of a boss / mob the client gets the position and direction the server ended it at. Without it the client
-// sometimes keeps the boss where its own animation left it (terrain, skipped stages, lag) - attacks then come from a spot the boss
-// is not at, and the client aims dashes / lock-ons (Overwhelm, ...) at the wrong place. Only the client view changes, nothing goes
-// to the server.
+// Boss sync, same idea as the mod "no-more-boss-desyncs" by Kasea (remove that one): after every boss / mob action your client gets the
+// position and direction from the server. Only changes what you see, nothing is sent to the server.
 
 // same choice as the library mod: aggressive NPCs, special NPCs (relation 12) and training dummies (relation 10 + spawnType 1)
 const isMob = (e) => !e.villager && !(e.owner && BigInt(e.owner) !== 0n)

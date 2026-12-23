@@ -95,15 +95,15 @@ module.exports = {
 	GLYPHS,
 	PARTY_LOCK_GROUPS,
 
-	// blind copies of a start request (the server ignores one that arrives a few ms before its previous skill ends): 3 instead of the
-	// core default of 6 - with 6 every press reached the server 3-6 times, which server anti-cheat tools read as packet spam
+	// copies of a start request (the server ignores one that comes a few ms too early): 3 instead of 6, more looks like packet spam to
+	// anti-cheat tools
 	RETRY_DELAYS: [35, 75, 115],
-	SPEED_ABNORMALS: { 801802: 1.1 },
+	SPEED_ABNORMALS: {}, // 801802 (1 s after the Mana Charge release) does not make casts faster
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
-		SPOOF_GRANT_DESCRIPTION: 'When you let go of the Mana Charge key, the release starts right away instead of waiting for the server to allow it (one ping). Does not release on its own (!priest grant)',
+		SPOOF_GRANT_DESCRIPTION: 'Mana Charge releases as soon as you let go of the key, without waiting a ping for the server (!priest grant)',
 		DISABLE_CHARGE: false,
-		DISABLE_CHARGE_DESCRIPTION: 'Disables the charge display of Mana Charge (for unstable connections) (!priest charge)',
+		DISABLE_CHARGE_DESCRIPTION: 'Turns off the charge display of Mana Charge, for unstable connections (!priest charge)',
 	},
 	COMMANDS: {
 		grant: { key: 'SPOOF_GRANT', label: 'No ping delay on Mana Charge release' },

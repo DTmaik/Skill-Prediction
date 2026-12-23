@@ -60,7 +60,7 @@ const FAMILIES = {
 		chains: [{ from: [40], sub: 31, base: true, durationKey: 'superDuration', distanceKey: 'superDistance' },
 			{ from: chainFrom(11).filter(g => g !== 40), sub: 30, base: true, durationKey: 'duration', distanceKey: 'chainDistance' }] }, BASE),
 	13: Object.assign({ key: 'baldersVengeance', mode: 'simple', subs: [1, 2, 30], chains: CHAIN(13), chainOnSubs: [1, 2], fixedSpeed: true }, BASE),
-	// not out of Time Bomb (6): the server runs the plain 150901/150902 there (every time, with and without the mod)
+	// not out of Time Bomb (6): the server runs the plain 150901/150902 there
 	15: Object.assign({ key: 'replenishment', mode: 'simple', subs: [1, 2, 30], chains: [{ from: chainFrom(15).filter(g => g !== 6), sub: 30, base: true }],
 		chainOnSubs: [1, 2], fixedSpeed: true }, BASE),
 	18: Object.assign({ key: 'dispenser', mode: 'simple', subs: [1, 2], fixedSpeed: true }, BASE),
@@ -159,9 +159,8 @@ function setup(api) {
 
 	let lastReloadAt = 0, lastReloadId = 0, reloadBuffUntil = 0, reloadBuffSeenAt = 0, reloadEndsAt = 0, rollRanOutAt = 0;
 	let reloadQueue = null, reloadQueueTimer = null;
-	// a held request goes out with the position the character has when it is sent, not the one from the key press (pressed mid roll,
-	// sent at the roll end = up to ~100 units behind the server position -> start position mismatch on the server):
-	// previous animation over -> its end point, still running -> the newest client position report after the press, else the press position
+	// a held request uses the position you have when it is sent: the end point of the previous animation, or the newest client report while
+	// that still runs, else the position of the key press
 	let lastNotify = null;
 	function freshEvent(ev, pressedAt) {
 		const e = api.copyEvent(ev);
@@ -170,10 +169,8 @@ function setup(api) {
 		else if (lastNotify && lastNotify.at > pressedAt) e.loc = { x: lastNotify.loc.x, y: lastNotify.loc.y, z: lastNotify.loc.z };
 		return e;
 	}
-	// An arrow chain (02 -> S_CONNECT_SKILL_ARROW -> client asks for +30) starts on the server ~2 RTT after our animation instead of 1 RTT,
-	// so the next skill would reach the server too early (refused). The next skill is shown AND sent that much later, once: after it our
-	// animation and the server are in step again. (Holding only the requests and measuring again at every skill made the hold grow with the
-	// ping jitter - the RTT estimate is the minimum - and shifted Blast against Point Blank, which broke PB -> Blast -> PB.)
+	// an arrow chain (02 -> S_CONNECT_SKILL_ARROW -> +30) starts a ping later than usual on the server, so the next skill is shown and sent
+	// that much later, once
 	let arrowChainReqAt = 0, lagAct = null, lagQueue = null, lagTimer = null;
 	const ARROW_LAG_MIN = 20, ARROW_LAG_MAX = 250;
 	function measureLag(a, serverId) {
@@ -197,10 +194,8 @@ function setup(api) {
 		queueStart(info, event, wait, groupOf(a.skillId), 'Next skill after the arrow chain shown + sent later (server behind)');
 		return true;
 	}
-	// the request a queueStart sent: the client asks for it again right when our previous animation ends (its own key press, queued
-	// during that animation), 1 ms after we sent it. That copy reached the server and started the skill a second time - Burst Fire after
-	// the Replenishment chain (115 client): the server ended its windup and started it again, our windup was ended
-	// with it, the client fired at once and every shot was refused for ~870 ms (ghost shots).
+	// the client asks again for the request queueStart just sent. That copy would start the skill a second time (Burst Fire after the
+	// Replenishment chain: ghost shots)
 	let queuedSent = null;
 	const QUEUED_ECHO_MS = 100;
 	// shown AND sent after wait ms; a newer request of another group replaces it meanwhile (spam), the timer stays
@@ -217,9 +212,8 @@ function setup(api) {
 			queuedSent = { sid: getSkillId(ev.skill), name: q.name, at: Date.now() };
 		}, wait);
 	}
-	// Blast during the Mana Missiles shot (96010/96011): the client allows it ~512 ms into its animation, the server refused it there and
-	// took it from ~610 ms on (refused at 512, accepted at 609/611/677). Without the mod the client animation starts 1 RTT late,
-	// which hides this; with the mod Blast reached the server too early (refused, retried ~165 ms later). Blast is shown + sent at that point.
+	// Blast during the Mana Missiles shot (96010/96011): the server takes it a bit later than the client allows it, so it is shown and sent
+	// at that point
 	const MANA_SHOT_BLAST_FROM = 605;
 	const NEXT_CAST_EARLY = 150;
 	function delayBlastInManaShot(info, event) {
@@ -231,46 +225,44 @@ function setup(api) {
 		queueStart(info, event, wait, 9, 'Blast during the Mana Missiles shot shown + sent later (server allows it later than the client)');
 		return true;
 	}
-	// 115 client: Blast right after the Scattershot chain (36130) reached the server at ~1115 (attack speed 1.0) - the
-	// point the client allows it - and the server took it there only half of the time (refused at 1096 / 1114 / 1114 / 1115, accepted at
-	// 1115 / 1116): refused, retried ~155 ms later, our Blast shown 150 ms early. Now shown + sent so it arrives from 1130 on.
-	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
-	// we show the chain (+30), but the server runs the plain skill of that group: nothing to wait for (Time Bomb ->
-	// Replenishment shown as the chain 150930, the server ran 150902 both times and took Burst Fire at once - held 263 ms for nothing,
-	// Burst Fire no longer cancelled the Replenishment animation)
+	// Blast right after the Scattershot chain (36130): the client asks right at the limit and the server refuses it half of the time, so it
+	// goes out a few ms later
+	// we show the chain (+30), but the server runs the plain skill of that group: nothing to wait for (Time Bomb -> Replenishment)
 	const serverRunsPlain = (g) => { const sv = api.serverActive(); return Boolean(sv && groupOf(sv.id) === g && subOf(sv.id) !== 30); };
-	const SCATTER_CHAIN_BLAST_FROM = 1130;
-	function delayBlastAfterScatterChain(info, event) {
-		if (!P115 || groupOf(info.sid) !== 1 || info.name !== 'C_START_SKILL') return false;
+	const SCATTER_CHAIN_BLAST_FROM = api.rule('scatterChainBlastFrom', 0); // 0 = no need to wait
+	const SCATTER_BLAST_FROM = api.rule('scatterBlastFrom', 0); // the same after the normal Scattershot
+	const SCATTER_BLAST_MAX = api.rule('scatterBlastMax', Infinity); // a Blast that is earlier than this is not held
+	function delayBlastAfterScatter(info, event) {
+		if (groupOf(info.sid) !== 1 || info.name !== 'C_START_SKILL') return false;
 		const a = api.action();
-		if (!a || a.finished || !at(a.skillId, 3, 30) || serverRunsPlain(3)) return false;
+		if (!a || a.finished || !at(a.skillId, 3, 1, 2, 30)) return false;
+		const from = at(a.skillId, 3, 30) && !serverRunsPlain(3) ? SCATTER_CHAIN_BLAST_FROM : SCATTER_BLAST_FROM;
+		if (!from) return false;
 		const rtt = api.estimateRtt();
 		const ack = api.serverSkillAckAt(a.skillId);
 		const svAt = ack >= a.startedAt ? ack : a.startedAt + rtt;
-		const wait = Math.round(svAt - rtt + SCATTER_CHAIN_BLAST_FROM / (a.speed || 1) - Date.now());
-		if (wait <= 0) return false;
-		queueStart(info, event, wait, 3, 'Blast after the Scattershot chain shown + sent later (server takes it later than the client)');
+		const wait = Math.round(svAt - rtt + from / (a.speed || 1) - Date.now());
+		if (wait <= 0 || wait > SCATTER_BLAST_MAX) return false;
+		queueStart(info, event, wait, 3, 'Blast after Scattershot shown + sent later (server takes it later than the client)');
 		return true;
 	}
-	// a skill right after the Replenishment chain (150930, fixed speed) was refused at 687 / 697 ms and taken at 700 / 717
-	// (twice shown ~150 ms early). Shown + sent so it arrives from 710 ms on.
-	const REPLENISH_CHAIN_NEXT_FROM = 710;
+	// the server takes a skill right after the Replenishment chain (150930, fixed speed) from about 700 ms on: shown and sent at 710
+	const REPLENISH_CHAIN_NEXT_FROM = api.rule('replenishChainNextFrom', 0); // 0 = no need to wait
+	const REPLENISH_CHAIN_NEXT_MAX = api.rule('replenishChainNextMax', Infinity); // a skill that is earlier than this is not held
 	function delayAfterReplenishChain(info, event) {
-		if (!P115 || groupOf(info.sid) === 15 || groupOf(info.sid) === 40 || !/^C_START_(SKILL|COMBO_INSTANT_SKILL)$/.test(info.name)) return false;
+		if (!REPLENISH_CHAIN_NEXT_FROM || groupOf(info.sid) === 15 || groupOf(info.sid) === 40 || !/^C_START_(SKILL|COMBO_INSTANT_SKILL)$/.test(info.name)) return false;
 		const a = api.action();
 		if (!a || a.finished || !at(a.skillId, 15, 30) || serverRunsPlain(15)) return false;
 		const rtt = api.estimateRtt();
 		const ack = api.serverSkillAckAt(a.skillId);
 		const svAt = ack >= a.startedAt ? ack : a.startedAt + rtt;
 		const wait = Math.round(svAt - rtt + REPLENISH_CHAIN_NEXT_FROM / (a.speed || 1) - Date.now());
-		if (wait <= 0) return false;
+		if (wait <= 0 || wait > REPLENISH_CHAIN_NEXT_MAX) return false;
 		queueStart(info, event, wait, 15, 'Skill after the Replenishment chain shown + sent later (server takes it later than the client)');
 		return true;
 	}
-	// Rocket Jump cannot cancel Replenishment (plain or chain): the server ignores it without an answer until Replenishment ended and then
-	// runs the plain Rocket Jump (without the mod: requests at ~700-1300 ms ignored, 117901 started right after
-	// the end; with the mod the chain 117930 was shown at once - ghost 5 of 5, ended ~1 s later at its start = rubberband). Shown when our
-	// Replenishment animation ends (as the plain jump), the request waits for the server end (requestDelay).
+	// Rocket Jump cannot cancel Replenishment, the server starts it only after its end. So it is shown (as the plain jump) when our
+	// Replenishment ends and sent when the server is done (requestDelay)
 	const REPLENISH_END_MARGIN = 50;
 	function holdRocketInReplenish(info, event) {
 		if (groupOf(info.sid) !== 11 || info.name !== 'C_START_SKILL') return false;
@@ -304,8 +296,8 @@ function setup(api) {
 		}, wait);
 		api.recordPacket('MOD', 'HELD until Rolling Reload ends', { skill: api.skillLabel(getSkillId(event.skill)), ms: wait });
 	}
-	// Blast 01, Time Bomb 01, Arc Bomb 01 and Arcane Barrage 01 cannot cancel the roll, their 02 versions can once the server opened the window (buff 10152010):
-	// the client queues a press from early in the roll (or a held key) as 01 and sends 02 only after a refusal, so the mod sends 02 right away
+	// Blast 01, Time Bomb 01, Arc Bomb 01 and Arcane Barrage 01 cannot cancel the roll, their 02 versions can once the server opened the
+	// window (buff 10152010). The client often still asks for 01, so the mod sends 02
 	let sent02 = null;
 	function send02(name, version, event) {
 		const ev = api.withSkillId(event, baseOf(getSkillId(event.skill)) + 2);
@@ -317,9 +309,8 @@ function setup(api) {
 		api.recordPacket('MOD', note, { skill: api.skillLabel(getSkillId(ev.skill)) });
 		api.setTimeout(() => { if (api.predicting()) api.startSkill(name, version, ev); }, 0);
 	}
-	// Point Blank during the roll: only hit 1 cancels it (as chain +30) and only once the window is open (buff 10152010).
-	// While the hit 2 buff runs the client asks for hit 2, which the server ignores during the roll: the mod sends hit 1 instead.
-	// The chain uses up the hit 2 buff on the server, so hit 2 after it goes to the server without prediction.
+	// Point Blank during the roll: only hit 1 cancels it (as chain +30), once the window is open (buff 10152010). While the hit 2 buff runs
+	// the client asks for hit 2, so the mod sends hit 1 instead. That uses up the buff: hit 2 after it goes out without prediction
 	let lastPbHit1Sub = 1, pbHit2Consumed = false;
 	// Soaria
 	function predictReload(event, info) {
@@ -343,8 +334,8 @@ function setup(api) {
 		return 'done';
 	}
 
-	// the client sends Bombardment itself right when its roll ran out, the server roll ends ~1 RTT later and refuses it (ghost cast,
-	// spamming then cast it a second time): the request waits until the server roll ended, like requestDelay does for the others
+	// the client sends Bombardment when its own roll is over, the server roll ends a ping later and refuses it: the request waits for that
+	// end
 	function predictBombChannel(event, info) {
 		const wait = rollRequestDelay(info.sid);
 		hideBlastBuff();
@@ -359,11 +350,46 @@ function setup(api) {
 		return 'done';
 	}
 
+	// rule burstCopies: ms after a Burst Fire shot at which its request goes out again. Some shots take longer on the server and the next
+	// one would be refused. A copy too many does nothing
+	const BURST_COPIES = api.rule('burstCopies', []);
+	let burstShot = null, burstCopyAt = 0;
 	function predictBurstShot(event, info) {
-		api.trackRequest(info.name, info.version, event, false);
+		const req = api.trackRequest(info.name, info.version, event, false);
 		hideBlastBuff();
-		api.startAction(event, info.sid, { duration: burstDelay(), fixedSpeed: true, prevEndType: 4, requestId: info.sid });
+		const a = burstShot = api.startAction(event, info.sid, { duration: burstDelay(), fixedSpeed: true, prevEndType: 4, requestId: info.sid });
+		for (const ms of BURST_COPIES) {
+			const copy = api.copyEvent(event);
+			api.setTimeout(() => {
+				if (!api.predicting() || api.action() !== a) return;
+				if (req) req.copies++;
+				burstCopyAt = Date.now();
+				api.sendRetry(info.name, info.version, copy);
+			}, ms);
+		}
 		return 'done';
+	}
+	// the shown shot runs on until the server has started it, else the next one comes too early again
+	let burstTaken = null;
+	function followBurstShot(started) {
+		const a = burstShot;
+		if (!BURST_COPIES.length || !a || a.finished || api.action() !== a || burstTaken === a) return;
+		const late = Date.now() - a.startedAt - api.estimateRtt();
+		if (late < -8 || late > 65) return; // the answer to an older shot
+		if (started) {
+			burstTaken = a;
+			if (late >= 10) api.scheduleActionEnd(a, burstDelay() + late);
+		} else {
+			const next = BURST_COPIES.find(ms => ms > late + 4);
+			if (next) api.scheduleActionEnd(a, burstDelay() + next + 8);
+		}
+	}
+	if (BURST_COPIES.length) {
+		api.hook('S_CANNOT_START_SKILL', 4, { order: -1000 }, (event) => { if (at(getSkillId(event.skill), 5, 1)) followBurstShot(false); });
+		// behind the hook of the core: with a ping longer than a shot the answers belong to an older shot
+		api.hook('S_CANNOT_START_SKILL', 4, { order: -998 }, (event) => {
+			if (at(getSkillId(event.skill), 5, 1) && Date.now() - burstCopyAt < api.estimateRtt() + 40) return false;
+		});
 	}
 
 	function predictRocketVariant(event, info) {
@@ -549,9 +575,8 @@ function setup(api) {
 	}
 	api.tryHook('S_PLAYER_CHANGE_STAMINA', 1, (event) => { if (api.enabled()) stamina = event.current; });
 
-	// a no-timeline skill (Recall) does not end the running animation at the press: the server refuses it often (Recall without the
-	// HB out: @36 + S_CANNOT_START_SKILL, the animation runs on); if the server does end the action for it, its
-	// S_ACTION_END is mirrored by the core
+	// a no-timeline skill (Recall) does not end the running animation, the server often refuses it. If the server does end the action for
+	// it, the core passes that end on
 	api.tryHook('C_NOTIMELINE_SKILL', 3, (event) => {
 		if (!api.predicting()) return;
 		api.setLastSkill(getSkillId(event.skill), event);
@@ -566,10 +591,17 @@ function setup(api) {
 		const sid = getSkillId(event.skill);
 	});
 
+	// skill groups the server runs the normal Scattershot after, not the chain
+	const NO_SCATTER_CHAIN_AFTER = api.rule('noScatterChainAfter', []);
+
 	return {
 		resolveId(sid, offset) {
 			if (offset === 0 && at(sid, 4, 3)) return sid + 1;
 			return sid + offset;
+		},
+		forcedChain(fam) {
+			const a = api.action();
+			return fam && fam.key === 'scattershot' && a && NO_SCATTER_CHAIN_AFTER.includes(groupOf(a.skillId)) ? false : null;
 		},
 
 		start(event, info) {
@@ -587,12 +619,12 @@ function setup(api) {
 			if (delayAfterArrow(info, event)) return 'drop';
 			if (holdRocketInReplenish(info, event)) return 'drop';
 			if (delayBlastInManaShot(info, event)) return 'drop';
-			if (delayBlastAfterScatterChain(info, event)) return 'drop';
+			if (delayBlastAfterScatter(info, event)) return 'drop';
 			if (delayAfterReplenishChain(info, event)) return 'drop';
 
 			if (a && runningG === g && [1, 3, 15].includes(g)) {
-				// the same skill again right before our animation ends is the next cast, not spam: the client times it from its own request,
-				// which is earlier than our animation when that was shown later (arrow chain / Mana shot) - shown + sent when it ends
+				// the same skill again right before our animation ends is the next cast, not spam: shown and sent when it ends (arrow chain
+				// / Mana shot)
 				const left = (a.endAt || 0) - Date.now();
 				if (info.name === 'C_START_SKILL' && left > 0 && left <= NEXT_CAST_EARLY) {
 					queueStart(info, event, left + 1, g, 'Same skill right before the end: shown + sent when it ends');
@@ -606,8 +638,8 @@ function setup(api) {
 			if (a && runningG === g && [6, 10, 11, 13, 18, 19].includes(g) && sub !== 30 && sub !== 31) return 'pass';
 			if ([1, 3, 11].includes(g) && manaHeld) return 'drop';
 
-			// chain request of the client after S_CONNECT_SKILL_ARROW (e.g. Arc Bomb 106130 after 106102): sent unchanged, but the last skill
-			// stays the 01/02 request of the running animation, so a chain out of it is still recognized (Scattershot 36130 after Arc Bomb)
+			// chain request of the client after S_CONNECT_SKILL_ARROW (e.g. Arc Bomb 106130 after 106102): sent unchanged. The last skill
+			// stays the 01/02 request, so a chain out of it is still recognized
 			if (sub === 30 && a && runningG === g && g !== 11) {
 				api.holdRetries(g);
 				arrowChainReqAt = Date.now();
@@ -619,7 +651,6 @@ function setup(api) {
 			if (g === 4 && sub <= 2 && a && runningG === 4) return 'pass';
 
 			// Time Bomb and Arc Bomb work like Blast: 01 is refused during the roll, 02 cancels it once the window is open
-			// (Arc Bomb 02 in the window: the server answers with S_CONNECT_SKILL_ARROW and runs the chain 106130)
 			if ((g === 1 || g === 6 || g === 10) && sub === 1 && a && runningG === 40) {
 				if (info.name !== 'C_START_SKILL' || reloadEndsAt <= Date.now()) return 'pass';
 				if (!blastReadyBuff) { holdUntilReloadEnds(info.name, info.version, event); return 'drop'; }
@@ -684,6 +715,7 @@ function setup(api) {
 				if (subOf(sid) === 30 && a && a.skillId === sid && arrowChainReqAt >= a.startedAt) measureLag(a, event.id);
 				else if (lagAct && event.id !== lagAct.serverId) lagAct = null;
 			}
+			if (at(sid, 5, 1) && event.stage === 0) followBurstShot(true);
 			if (groupOf(sid) === 40 && event.stage === 0) {
 				lastReloadId = sid;
 				// the server started the roll late: its end moves later too
@@ -773,15 +805,15 @@ module.exports = {
 	],
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
-		SPOOF_GRANT_DESCRIPTION: 'When you let go of Mana Missiles, the shot starts right away instead of waiting for the server to allow it (one ping). May desync with high jitter (!gunner grant)',
+		SPOOF_GRANT_DESCRIPTION: 'Mana Missiles fires as soon as you let go, without waiting a ping for the server. Can desync if your ping jumps around (!gunner grant)',
 		DISABLE_CHARGE: false,
-		DISABLE_CHARGE_DESCRIPTION: 'Disables the charge display of Mana Missiles (for unstable connections; released early it is not ping taxed anyway) (!gunner charge)',
+		DISABLE_CHARGE_DESCRIPTION: 'Turns off the charge display of Mana Missiles, for unstable connections. An early release has no ping delay either way (!gunner charge)',
 		ABNORMALITY_TOGGLE: true,
-		ABNORMALITY_TOGGLE_DESCRIPTION: 'Shows the Blast buff instantly, so Blast can be cancelled into other skills without waiting for the server (!gunner buffs)',
+		ABNORMALITY_TOGGLE_DESCRIPTION: 'Shows the Blast buff right away, so you can cancel Blast into other skills without waiting for the server (!gunner buffs)',
 		AB_PROJ_SPOOF: true,
-		AB_PROJ_SPOOF_DESCRIPTION: 'Shows the Arcane Barrage ball right away (its hits and the detonation are sent for the real ball) (!gunner abproj)',
+		AB_PROJ_SPOOF_DESCRIPTION: 'Shows the Arcane Barrage ball right away. Hits and the detonation still go to the real ball (!gunner abproj)',
 		BURST_FIRE_DELAY: 130,
-		BURST_FIRE_DELAY_DESCRIPTION: 'Time per Burst Fire shot in ms. The server needs about 121 ms per shot: lower values fire faster on your screen, but the server refuses shots that come too early (they do no damage). Change in game with !gunner burst <ms>, !gunner burst + / -',
+		BURST_FIRE_DELAY_DESCRIPTION: 'ms per Burst Fire shot. The server needs about 121 ms. Lower looks faster on your screen, but shots that come too early are refused and do no damage. In game: !gunner burst <ms>, !gunner burst + / -',
 	},
 	COMMANDS: {
 		grant: { key: 'SPOOF_GRANT', label: 'No ping delay on Mana Missiles release' },

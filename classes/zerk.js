@@ -5,27 +5,26 @@ const DEFAULT_SKILLS = {
 	combo: { name: 'Combo Attack', durations: [1101, 925, 1105, 1825], distance: 0 },
 	block: { name: 'Axe Block' },
 	thunderStrike: { name: 'Thunder Strike', chargeStages: [650, 650, 650], releaseDuration: 1720, distance: 87, vampWindowStart: 450, vampWindowExtra: 200 },
-	// server movement (no distance glyphs): Thunder Strike release 87 (lower too), Vampiric
-	// Blow release and chain 87, Flatten and Flatten chain 106 (82-84 when stopped at the target, the client reports that itself)
+	// server movement without distance glyphs: Thunder Strike release 87, Vampiric Blow release and chain 87, Flatten and its chain 106
 	flatten: { name: 'Flatten', duration: 3100, chainDuration: 2330, distance: 106 },
 	dash: { name: 'Dash', duration: 700 },
 	staggeringStrike: { name: 'Staggering Strike', duration: 1266, distance: 80 },
 	mockingShout: { name: 'Mocking Shout', stages: [300, 1050] },
 	fieryRage: { name: 'Fiery Rage', duration: 1415 },
-	triumphantShout: { name: 'Triumphant Shout', duration: 815 },
+	fieryRageTank: { name: 'Fiery Rage (tank stance)', duration: 1725 },
+	// fixed speed
+	triumphantShout: { name: 'Triumphant Shout', duration: 700 },
 	cyclone: { name: 'Cyclone', chargeStages: [650, 650, 650], spinDuration: 370, endDuration: 780, flattenLockExtra: 880, distance: 35 },
-	// distance: the server moves 249-250 units (done by ~740 ms at attack speed 1.19)
+	// distance: way on the server
 	leapingStrike: { name: 'Leaping Strike', duration: 2250, distance: 250 },
 	unchainedAnger: { name: 'Unchained Anger', stages: [1012, 532] },
-	// skill 42 (not on every server): two stages like Unchained Anger, server stage 1 at ~1006 and the end at ~1575 (attack speed 1.0)
-	enrage: { name: 'Enrage', stages: [1006, 569] },
 	retaliate: { name: 'Retaliate' },
 	vampiricBlow: { name: 'Vampiric Blow', chargeStages: [800, 800, 800], releaseDuration: 1950, distance: 87 },
 	fearsomeShout: { name: 'Fearsome Shout', stages: [720, 1400] },
 	lethalStrike: { name: 'Lethal Strike', chargeStages: [800, 800, 800], releaseDuration: 1550, distance: 170, chainDuration: 550, unchainDuration: 680, vampWindowStart: 500 },
 	tenacity: { name: 'Tenacity', stages: [500, 690] },
 	bloodlust: { name: 'Bloodlust', duration: 700 },
-	// server stage to end 687-705 ms at any attack speed (fixed speed), like Bloodlust a moving skill: the end is where the client walked to
+	// fixed speed, like Bloodlust a moving skill: the end is where the client walked to
 	flurryOfBlows: { name: 'Flurry of Blows', duration: 700 },
 	evasiveSmashRoll: { name: 'Evasive Smash (roll)', duration: 995, distance: 150 },
 	evasiveSmashHit: { name: 'Evasive Smash (hit)', duration: 1810, distance: 152 },
@@ -34,12 +33,13 @@ const DEFAULT_SKILLS = {
 	unbreakable: { name: 'Unbreakable', duration: 2060 },
 	intimidation: { name: 'Intimidation' },
 	evasiveRoll: { name: 'Evasive Roll', duration: 1005, distance: 150 },
-	// the server plays the counter hit 30:30 (redirect of 30:0 with the ready buff): ~620-650 ms at attack speed 1.0
+	// the server plays the counter hit 30:30 (30:0 with the ready buff)
 	axeCounter: { name: 'Axe Counter', duration: 630, distance: 0 },
 	overwhelm: { name: 'Overwhelm (dash)', dashDuration: 1110, dashDistance: 494, stopShort: 16 },
 	overwhelmHit: { name: 'Overwhelm (hit)', duration: 1355 },
 	punishingStrike: { name: 'Punishing Strike (hit 1)', duration: 770, distance: 32 },
-	punishingStrike2: { name: 'Punishing Strike (hit 2)', duration: 785 }
+	// distance: without a target in the way (with one the client reports where it was stopped)
+	punishingStrike2: { name: 'Punishing Strike (hit 2)', duration: 785, distance: 133 }
 };
 
 const LOCK_TS = { skill: '3:0', ms: 'duration' };
@@ -50,18 +50,11 @@ const CHARGE = { mode: 'charge', subs: [0], releaseSubs: [10, 11, 12, 13], relea
 	pressRetry: [50, 100, 150, 200], releaseRetry: [40, 80, 120, 160], retry: false, selfLock: 0 };
 
 const RAZE_AFTER_VAMP_MIN = 700;
-// the server ignores Flatten after Raze before ~500 ms (attack speed 1.0)
-// after its own Raze start (ignored at 169 / 252 / 308, accepted at 500 / 603 / 693). When SP runs ahead of the server (held Raze
-// request, slower server) the chain was sent too early, the server stayed in Raze and only the client's own new press ~450 ms later
-// got Flatten through - SP ran ~550 ms ahead of the server from there on.
+// the server ignores Flatten in the first ~500 ms of its own Raze (attack speed 1.0), an early one is held
 const FLATTEN_AFTER_RAZE_MIN = 500;
-// some servers: Raze and Flatten are ignored during the whole Vampiric Blow chain (still ignored at ~1450 of its ~1907, attack
-// speed 1.0; it always ran to its end) - only Axe Block cuts it. So they wait for its end there.
-const VAMP_CHAIN_END = 1930;
-// the same for Raze / Flatten during the Thunder Strike and Cyclone releases: ignored there, the server plays them to their end
-// (Thunder Strike release ~1740); fallback when the action length is unknown
-const TS_RELEASE_END = 1740;
-// there Raze / Flatten are no chain of these (Vampiric Blow chain, Thunder Strike release, Cyclone release)
+// rule noReleaseChain: Raze and Flatten are ignored during the whole Vampiric Blow chain, only Axe Block cuts it. So they wait for its end
+// the same during the Thunder Strike and Cyclone releases; used when the action length is unknown
+// there Raze / Flatten are no chain of these
 const noChainSrc = (id) => { const g = Math.floor(id / 10000), s = id % 100; return (g === 15 && s === 14) || (g === 3 && s >= 10 && s <= 14) || (g === 10 && s >= 10 && s <= 13); };
 
 const FAMILIES = {
@@ -78,15 +71,14 @@ const FAMILIES = {
 	5: { key: 'dash', mode: 'simple', fixedSpeed: true, retry: [35, 75], locks: [LOCK_TS] },
 	6: { key: 'staggeringStrike', mode: 'simple', subs: [0], serverSubs: [30], retry: false, locks: [LOCK_TS] },
 	7: { key: 'mockingShout', mode: 'stages', fixedSpeed: true, retry: [35, 75], selfLock: 0 },
-	// the server starts Fiery Rage / Axe Counter again on every copy of the request (3 starts per press with retry copies):
-	// a copy only after a refusal. Tank stance: Fiery Rage is 8:30 on the server, Axe Counter with the ready buff 30:30
-	8: { key: 'fieryRage', mode: 'simple', serverSubs: [30], retry: 'confirm', silentCopy: false },
+	// the server starts Fiery Rage / Axe Counter again on every copy of the request: a copy only after a refusal. In tank stance Fiery Rage
+	// is 8:30 on the server, Axe Counter with the ready buff 30:30
+	8: { key: 'fieryRage', keys: { 30: 'fieryRageTank' }, mode: 'simple', serverSubs: [30], retry: 'confirm', silentCopy: false },
 	9: { key: 'triumphantShout', mode: 'simple', fixedSpeed: true, retry: [35, 75] },
 	10: Object.assign({ key: 'cyclone' }, CHARGE),
 	11: { key: 'leapingStrike', mode: 'simple', retry: false, locks: [LOCK_TS] },
-	// 12:31 = Unchained Anger in the tank stance (the client asks for it directly)
-	12: { key: 'unchainedAnger', mode: 'stages', subs: [0, 31], retry: [35, 75], selfLock: 0, locks: [{ skill: '19:0', ms: 'duration' }] },
-	42: { key: 'enrage', mode: 'stages', retry: [35, 75], selfLock: 0 },
+	// 12:30 / 12:31 (tank stance) = Unchained Anger variants the client asks for directly
+	12: { key: 'unchainedAnger', mode: 'stages', subs: [0, 30, 31], retry: [35, 75], selfLock: 0, locks: [{ skill: '19:0', ms: 'duration' }] },
 	13: { key: 'retaliate', mode: 'passthrough' },
 	15: Object.assign({ key: 'vampiricBlow', dropWhileCharging: true, extraSubs: { 14: { prop: 'releaseDuration' } }, locks: [LOCK_TS] }, CHARGE),
 	16: { key: 'fearsomeShout', mode: 'stages', fixedSpeed: true, retry: [35, 75], selfLock: 0 },
@@ -100,8 +92,8 @@ const FAMILIES = {
 		bySub: { 10: { retry: [35, 75], selfLock: 0, locks: [] }, 11: { retry: [35, 75], selfLock: 0, locks: [] }, 12: { retry: [35, 75], selfLock: 0, locks: [] }, 13: { retry: [35, 75], selfLock: 0, locks: [] } } },
 	25: { key: 'raze', mode: 'simple', subs: [0], serverSubs: [1, 31], retry: false, unlocks: ['4:0'], locks: [LOCK_TS],
 		chains: [{ from: TS_RELEASES.concat(RELEASES(10), RELEASES(15), ['15:14', 1, 30, '32:1']), sub: 30 }],
-		// 17: Flurry of Blows (the server takes a Raze in it)
-		interruptOnly: [21, 17, 5, 19, '31:1', 15, 16, 20, 3, 10, '32:1', 30, 7, 1, 18] },
+		// 17: Flurry of Blows, 9: Triumphant Shout (the server takes a Raze in it)
+		interruptOnly: [21, 17, 5, 19, '31:1', 15, 16, 20, 3, 10, '32:1', 30, 7, 1, 18, 9] },
 	26: { key: 'tackle', mode: 'simple', retry: [35, 75, 115],
 		locks: [LOCK_TS, { skill: '4:0', ms: 'duration' }, { skill: '6:0', ms: 'duration', extra: 100 }] },
 	27: { key: 'unbreakable', mode: 'simple', serverSubs: [30] },
@@ -130,14 +122,12 @@ const STAGGER_GLYPHS = [24047, 24046];
 const RAZE_GLYPHS = [24072, 24071, 24101, 24100];
 const MOCK_GLYPHS = [24055, 24054];
 const FLURRY_ABNORMALS = [400711, 400500, 400501, 400502, 400508, 22060];
-// Axe Counter (30:0): a successful block gives 401404 (ready, 5 s) and 401402 (counter category, 3 s). The server takes the
-// counter only while 401402 is on (refused with system message 36 after it ended, 401404 still on) and redirects it to 30:30.
-// While 401404 is on the server also redirects Raze to its chain (25:31 in tank stance).
+// Axe Counter (30:0): a successful block gives 401404 (ready, 5 s) and 401402 (3 s). The server takes the counter only while 401402 is on,
+// as 30:30. 401404 also turns Raze into its chain (25:31 in tank stance)
 const ABN_AXE_COUNTER_READY = 401404;
 const ABN_AXE_COUNTER_GATE = 401402;
-// tank stance buffs are 4014xx, but not every 4014xx is the stance: the Axe Counter ready buff and its link buffs, the Evasive
-// Roll tag (1 ms) and the Fiery Rage visual come and go inside the stance. Their end switched the stance off, the next skills were
-// predicted as offensive ones until a tank block or Raze switched it on again.
+// tank stance buffs are 4014xx, but not every 4014xx is the stance: Axe Counter ready with its link buffs, the Evasive Roll tag and the
+// Fiery Rage visual come and go inside it
 const NOT_STANCE_ABNORMALS = new Set([401401, 401402, 401403, 401404, 401422, 401433, 401499]);
 const isStanceAbnormal = (id) => id >= 401400 && id <= 401499 && !NOT_STANCE_ABNORMALS.has(id);
 
@@ -201,18 +191,24 @@ function setup(api) {
 	let lastStatPacket = null;
 	let blockHeld = false;
 	let vbHeld = false;
-	const P115 = Boolean(api.dispatch && api.dispatch.isP115); // OSTO 115 hybrid client (see p115.js)
-	// servers with timings of their own
-	const ALT_TIMING = (() => { try { const p = Number((api.dispatch.dispatch || api.dispatch).protocolVersion); return p >= 289000 && p < 300000; } catch (e) { return false; } })();
-	let p115ChainAt = 0;
+	const VAMP_CHAIN_ON_RELEASE = api.rule('vampChainOnRelease', false);
+	// servers with rules of their own (clients/*.js)
+	const NO_RELEASE_CHAIN = api.rule('noReleaseChain', false);
+	const VAMP_CHAIN_END = api.rule('vampChainEnd', 0);
+	const RELEASE_END = api.rule('releaseEnd', 0);
+	const STAT_VERSION = api.rule('statUpdateVersion', 11);
+	let releaseChainAt = 0;
 	const FLATTEN_BLOCK_FROM = 1770;
-	const FLATTEN_TANK_BLOCK_FROM = 1060; // tank stance chain 4:31: the client lets the block out at ~1046
+	const FLATTEN_TANK_BLOCK_FROM = 1060; // tank stance chain 4:31
 	const ROLL_BLOCK_EXTRA = 10;
 	const CYCLONE_BLOCK_FROM = 335;
-	const VAMP_CHAIN_BLOCK_FROM = 1030; // refused at ~1007 on this estimate: some margin for jitter
+	const VAMP_CHAIN_BLOCK_FROM = 1030; // with some margin for jitter
 	const CYCLONE_END_STEPS = 1.4;
 	let cycSpin = null; // running Cyclone release: last client position report and its spin
 	const ABN_TS_RAZE_GLYPH = 24170;
+	// the server ends it ~5 s after its start: a release that gets there in the last 100 ms is taken as a normal one
+	const TS_FAST_SPARE = 100;
+	let tsFastUntil = 0;
 	const reqSendAt = {}; // group -> when its last held request is sent
 	let pendingBlock = null;
 	let sendingHeldBlock = false;
@@ -223,9 +219,7 @@ function setup(api) {
 		if (dstance !== state) api.recordPacket('MOD', state ? 'D-STANCE ON' : 'D-STANCE OFF', { via });
 		dstance = state;
 	};
-	// Flurry of Blows: its +40 % attack speed is already in the server attack speed (bonus 17 -> 53 at base 90), the
-	// charge part on top is smaller than 0.4: with 0.4 every charge stage came ~9 % before the server stage
-	// (Thunder Strike 213 vs 233 ms, Cyclone 255 vs 281 ms), with 0.2 all measured charges are within ~2 %, slightly slower.
+	// Flurry of Blows: its attack speed is already in the server value, charges get 0.2 on top (0.4 was too fast)
 	const flurry = () => (FLURRY_ABNORMALS.some(id => api.hasAbnormal(id)) ? 0.2 : 0);
 	const anyGlyph = (list) => list.some(id => api.isGlyph(id));
 	const running = () => { const a = api.action(); return a && !a.finished ? a : null; };
@@ -249,6 +243,7 @@ function setup(api) {
 	function known(id, fallback) {
 		return (knownSkills.size === 0 || knownSkills.has(id)) ? id : fallback;
 	}
+	const isInfuriate = (id) => at(id, 33, 0) && (api.familyDef(id) || {}).key === 'infuriate';
 	function resolveId(sid, offset) {
 		const g = groupOf(sid);
 		if (dstance && (g === 4 || g === 25)) {
@@ -256,7 +251,7 @@ function setup(api) {
 			if (offset === 0) return known(sid + 1, sid);
 		}
 		if (dstance && g === 6 && offset === 0) return known(sid + 30, sid);
-		if (dstance && g === 8 && offset === 0) return known(sid + 30, sid);
+		if (dstance && (g === 8 || isInfuriate(sid)) && offset === 0) return known(sid + 30, sid);
 		if (dstance && g === 3 && subOf(sid) === 13 && offset === 0) return known(sid + 1, sid);
 		if (g === 30 && offset === 0 && api.hasAbnormal(ABN_AXE_COUNTER_READY)) return known(sid + 30, sid);
 		return sid + offset;
@@ -296,7 +291,9 @@ function setup(api) {
 
 			const q = queuedVamp;
 			queuedVamp = null;
-			if (q && api.lastSkill() === source && runningIs(groupOf(source), subOf(source)) && vampReady()) {
+			const a = running();
+			// tank stance: the release runs as 3:14, asked for as 3:13
+			if (q && a && api.lastSkill() === source && (a.requestId === source || a.skillId === source) && vampReady()) {
 				api.recordPacket('MOD->S', 'C_PRESS_SKILL [queued Vampiric Blow sent]', { skill: api.skillLabel(getSkillId(q.skill)) });
 				api.sendRetry('C_PRESS_SKILL', 4, q);
 				startVampChain(q);
@@ -355,7 +352,7 @@ function setup(api) {
 		const startLoc = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
 		const spinLoc = (st, start, w) => {
 			const base = (cycSpin && cycSpin.base) || { loc: start, stage: 0 };
-			const dist = d.distance * Math.max(0, st - base.stage);
+			const dist = base.held ? 0 : d.distance * Math.max(0, st - base.stage);
 			return { x: base.loc.x + Math.cos(w) * dist, y: base.loc.y + Math.sin(w) * dist, z: base.loc.z };
 		};
 		const a = api.predictChargeRelease(event, fam, {
@@ -363,15 +360,10 @@ function setup(api) {
 			distance: 0,
 			stages,
 
-			// every spin moves the character about 33 units along the start direction (server stages without position reports).
-			// Stage n = last client position report + the spins since that report: putting every spin at the last
-			// report (which lags one spin while moving freely) pulled the character back about 33 units again and again (stutter),
-			// marching from the start only (as before) ran up to 210 units ahead while a boss held the character and the client
-			// snapped to it, into the boss. Held by a boss the client reports its spot after each spin, so
-			// the next spin is at most one step ahead.
+			// every spin moves you about 33 units forward. Stage n = last client position report + the spins since then. Counting from the
+			// start would run ahead while a boss holds you
 			stageLoc: spinLoc,
-			// the end stays where the server ends it: last spin + about 1.4 steps (50 units) - it was the start
-			// (no client report while moving freely), 184 units behind the server end
+			// the end stays where the server ends it: last spin + about 1.4 steps
 			endLoc: () => spinLoc(n - 1 + CYCLONE_END_STEPS, startLoc, event.w),
 			onStage: (st) => {
 				if (st === 1 && subOf(sid) === 13) openVampWindow(sid, 0, (d.spinDuration * 4 + d.endDuration) / api.aspd());
@@ -406,7 +398,7 @@ function setup(api) {
 	const DASH_REACH = 494;
 	const DASH_CORRECT = 100;
 	const NPC_UNKNOWN_GRACE = 200;
-	const SERVER_DASH_MS_PER_UNIT = 1.65; // measured: 341 units in 575 ms, 346 units in 550 ms
+	const SERVER_DASH_MS_PER_UNIT = 1.65;
 	const positions = new Map();
 	let owPredicted = null;
 	const keepPos = (id, loc, dest, speed) => {
@@ -431,10 +423,8 @@ function setup(api) {
 	api.tryHook('S_DESPAWN_NPC', 3, (e) => { positions.delete(String(e.gameId)); npcActs.delete(String(e.gameId)); });
 	api.tryHook('S_DESPAWN_USER', 3, (e) => positions.delete(String(e.gameId)));
 	api.tryHook('S_LOAD_TOPO', 3, () => { positions.clear(); npcActs.clear(); });
-	// bosses move mostly through their skills and rarely send S_NPC_LOCATION: the movement is in the S_ACTION_STAGE animSeq (distance
-	// along w) or, when that is empty, only in the game data -> learned per skill stage from its S_ACTION_STAGE to the next stage / the
-	// S_ACTION_END (e.g. boss skill 1108 walks 458 units in 3.4 s, skill 1104 walks 338 units in
-	// its stage 1, along the new w of that stage - both with an empty animSeq). Not learned yet: position uncertain.
+	// bosses move mostly through their skills: the movement is in the S_ACTION_STAGE animSeq or only in the game data. It is learned per
+	// skill stage, until then the position counts as uncertain
 	const npcActs = new Map(), npcMoves = new Map();
 	const npcSkillKey = (e) => { const sk = e.skill || {}; return String(e.templateId) + ':' + String(sk.huntingZoneId || 0) + ':' + String(sk.id !== undefined ? sk.id : sk); };
 	function positionUncertain(id) {
@@ -527,23 +517,24 @@ function setup(api) {
 		} catch (e) {  }
 	})();
 
+	// also while switched off: the stance has to be right when it is switched on again
 	api.hook('S_ABNORMALITY_BEGIN', 3, (event) => {
-		if (!api.enabled() || event.target !== api.cid()) return;
+		if (event.target !== api.cid()) return;
 		const id = Number(event.id);
 		if (isStanceAbnormal(id)) setDstance(true, 'abnormality ' + id);
 		if (id === 24130) timedGlyph('stagger', event.duration || 6000);
-		if (id === 24170) timedGlyph('raze', event.duration || 5000);
+		if (id === 24170) { timedGlyph('raze', event.duration || 5000); tsFastUntil = Date.now() + (event.duration || 5000); }
 		if (id === 900300) fakeCycloneSlow = false;
 	});
 	api.tryHook('S_ABNORMALITY_REFRESH', 1, (event) => {
-		if (!api.enabled() || event.target !== api.cid()) return;
+		if (event.target !== api.cid()) return;
 		const id = Number(event.id);
 		if (isStanceAbnormal(id)) setDstance(true, 'abnormality ' + id);
 		if (id === 24130) timedGlyph('stagger', event.duration || 6000);
-		if (id === 24170) timedGlyph('raze', event.duration || 5000);
+		if (id === 24170) { timedGlyph('raze', event.duration || 5000); tsFastUntil = Date.now() + (event.duration || 5000); }
 	});
 	api.hook('S_ABNORMALITY_END', 1, (event) => {
-		if (!api.enabled() || event.target !== api.cid()) return;
+		if (event.target !== api.cid()) return;
 		const id = Number(event.id);
 		if (isStanceAbnormal(id)) {
 			let other = false;
@@ -551,14 +542,14 @@ function setup(api) {
 			if (!other) setDstance(false, 'abnormality end ' + id);
 		}
 		if (id === 24130) { api.clearTimeout(staggerTimer); staggerGlyph = 0; }
-		if (id === 24170) { api.clearTimeout(razeTimer); razeGlyph = 0; }
+		if (id === 24170) { api.clearTimeout(razeTimer); razeGlyph = 0; tsFastUntil = 0; }
 		if (id === 900300) fakeCycloneSlow = false;
 	});
 	const onStats = (event) => {
 		if (event.runSpeedBonus >= 0 && !fakeCycloneSlow) lastStatPacket = Object.assign({}, event);
 	};
-	// here the packet has one more field at its end than version 11: our Cyclone slow (sent when the charge starts) was too short for the client
-	if (ALT_TIMING) { try { api.hook('S_PLAYER_STAT_UPDATE', 12, { order: -10 }, onStats); statVersion = 12; } catch (e) {  } }
+	// statUpdateVersion 12: this packet has one more field at its end than version 11
+	if (STAT_VERSION !== 11) { try { api.hook('S_PLAYER_STAT_UPDATE', STAT_VERSION, { order: -10 }, onStats); statVersion = STAT_VERSION; } catch (e) {  } }
 	if (statVersion === 11) api.hook('S_PLAYER_STAT_UPDATE', 11, { order: -10 }, onStats);
 
 	api.hook('S_START_COOLTIME_SKILL', 3, { order: -10 }, (event) => {
@@ -568,6 +559,12 @@ function setup(api) {
 		if (at(sid, 15, 0, 14)) vampReadyAt = Date.now() + Math.max(0, event.cooldown - lat);
 		if (at(sid, 10, 0) && event.cooldown > 0) cycloneCdUntil = Date.now() + event.cooldown - 1000;
 		if (at(sid, 32, 0) && event.cooldown === 0) api.unlock('32:0');
+	});
+	// order -1000: reset popup mods (skill-resets) block the message for hooks behind theirs
+	api.tryHook('S_CREST_MESSAGE', 2, { order: -1000 }, (event) => {
+		if (!api.enabled() || event.type !== 6) return;
+		const g = groupOf(Number(getSkillId(event.skill)));
+		if (g === 15) vampReadyAt = 0;
 	});
 
 	api.hook('S_INSTANT_DASH', 3, (event) => {
@@ -587,9 +584,8 @@ function setup(api) {
 		if (dashing) {
 			const travel = Math.hypot(event.loc.x - a.start.x, event.loc.y - a.start.y);
 			const elapsed = Date.now() - a.startedAt;
-			// a server dash with a target: the client dashes again from here at its own speed and sends the hit (311001) itself when it
-			// is close, which ends this dash. Ending it at the server time cut the client dash short in front of the target, no hit
-			// (e.g. no target of our own at 496 units, the server took the dummy: our end came 70 ms before the hit point).
+			// a server dash with a target: the client dashes again from here and sends the hit (311001) itself when it is close, which ends
+			// this dash. Ending it at the server time stopped it short of the target
 			const d = api.skills.overwhelm;
 			const ms = target ? elapsed + (travel / d.dashDistance) * d.dashDuration : travel * SERVER_DASH_MS_PER_UNIT;
 			api.scheduleActionEnd(a, Math.max(elapsed + 50, ms));
@@ -599,10 +595,8 @@ function setup(api) {
 	});
 
 	let pendingSmash = null, smashTimer = null;
-	// 115 client: the server refuses a block in the Flatten chain (4:30) before ~1770 ms (attack speed 1.0) after its own start
-	// (refused at 1504 / 1672 / 1731-1739, accepted from 1733-1769). SP used to show the block anyway, ended Flatten and predicted
-	// the next skill while the server was still in Flatten = ghost (Tackle / Overwhelm). An early block is now held until the server
-	// takes it; a skill pressed meanwhile is sent right after the block (same order as the player pressed them).
+	// the server refuses a block early in the Flatten chain (4:30): it is held until the server takes it, a skill pressed meanwhile goes
+	// out right after it
 	function flattenBlockWait() {
 		const a = running();
 		if (!a || !at(a.skillId, 4, 30, 31)) return 0;
@@ -612,9 +606,7 @@ function setup(api) {
 		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
 		return Math.max(0, ((at(a.skillId, 4, 31) ? FLATTEN_TANK_BLOCK_FROM : FLATTEN_BLOCK_FROM) - arrive) / speed);
 	}
-	// 115 client: a block during the Evasive Smash roll (24:0) is refused by the server until the roll is over
-	// (refused at ~776 / 835 of 995). SP showed the block ~170 ms early and only the tap resend got it through. The block is now held
-	// until the server roll ends (timed to arrive then, or at the latest when the server roll end comes in).
+	// the server refuses a block during the Evasive Smash roll (24:0): held until the roll is over
 	function rollBlockWait() {
 		const a = running();
 		const sv = api.serverActive();
@@ -627,9 +619,7 @@ function setup(api) {
 		const roll = Number(api.skills.evasiveSmashRoll && api.skills.evasiveSmashRoll.duration) || 995;
 		return Math.max(0, (roll + ROLL_BLOCK_EXTRA - arrive) / speed);
 	}
-	// P31 client: the server refuses a block in the Cyclone release (10:10-13) until ~320 ms (attack speed 1.0)
-	// after its own start (refused at 306, accepted at 331). SP showed the block, ended Cyclone and predicted the Thunder Strike pressed
-	// next while the server was still spinning: the server ignored it = ghost Thunder Strike ("skill cancelled"). Held like the others.
+	// the server refuses a block in the first ~320 ms of the Cyclone release (10:10-13): held like the others
 	function cycloneBlockWait() {
 		const a = running();
 		const sv = api.serverActive();
@@ -642,9 +632,7 @@ function setup(api) {
 		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
 		return Math.max(0, (CYCLONE_BLOCK_FROM - arrive) / speed);
 	}
-	// P31 client: the server refuses a block in the Vampiric Blow chain (15:14) before ~1006 ms (attack speed 1.0) after its own start
-	// (a block was taken at 1006-1012). The client lets the block out right at that point of our animation, so it reaches the server
-	// a few ms early now and then (refused at ~1007): the server stays in the chain, the next skills would be shown wrong. Held like the others.
+	// the server refuses a block in the Vampiric Blow chain (15:14) before ~1006 ms (attack speed 1.0): held like the others
 	function vampChainBlockWait() {
 		const a = running();
 		const sv = api.serverActive();
@@ -699,7 +687,7 @@ function setup(api) {
 	return {
 		resolveId,
 		forcedChain(fam) {
-			// some servers: after the Vampiric Blow chain the server plays the normal Raze (behind the block or after the chain end)
+			// noReleaseChain: after the Vampiric Blow chain the server plays the normal Raze (behind the block or after the chain end)
 			if (fam && fam.key === 'raze' && Date.now() < noChainUntil) return false;
 			if (fam && fam.key === 'raze' && api.hasAbnormal(ABN_AXE_COUNTER_READY)) return fam.chains[0];
 			return null;
@@ -718,7 +706,7 @@ function setup(api) {
 		start(event, info) {
 			const sid = info.sid;
 			const g = groupOf(sid);
-			if (ALT_TIMING && (g === 25 || g === 4)) {
+			if (NO_RELEASE_CHAIN && (g === 25 || g === 4)) {
 				const pa = running();
 				const sv = api.serverActive();
 				if ((pa && noChainSrc(pa.skillId)) || (sv && noChainSrc(sv.id))) noChainUntil = Date.now() + 100;
@@ -729,14 +717,13 @@ function setup(api) {
 				return 'drop';
 			}
 			if (g !== 10 && fakeCycloneSlow) removeCycloneSlow();
-			// the client starts the Evasive Smash hit by itself when the server grants it (S_GRANT_SKILL 24:13),
-			// here 9 ms after a block press. The block reached the server first and the server ignored the hit during it, while SP had
-			// ended the block and shown the hit = ghost. Not predicted while our block is held: the server decides.
+			// the client starts the Evasive Smash hit by itself when the server grants it (24:13). It is not predicted while our block is
+			// held, the server decides which one counts
 			if (at(sid, 24, 10, 11, 12, 13) && blockHeld && runningIs(2)) {
 				api.recordPacket('MOD', 'Evasive Smash hit not predicted (block held, the server ignores it during the block)', {});
 				return 'pass';
 			}
-			if (g === 28) { setDstance(subOf(sid) !== 50, 'Intimidation'); return 'pass'; }
+			if (g === 28) return 'pass'; // the stance changes with the server's answer (serverStage): refused on cooldown it stays as it was
 			if (g === 30 && !(api.hasAbnormal(ABN_AXE_COUNTER_READY) && api.hasAbnormal(ABN_AXE_COUNTER_GATE))) {
 				api.recordPacket('MOD', 'Axe Counter not predicted (no successful block in the last 3 s, the server refuses it)', {});
 				return 'pass';
@@ -750,15 +737,15 @@ function setup(api) {
 			if ((g === 3 || g === 18) && subOf(sid) >= 10 && subOf(sid) <= 13 && vampChainRunning()) return 'pass';
 			if (at(sid, 32, 0) && !dstance) return 'pass';
 			if (at(sid, 32, 1) && !at(api.lastSkill(), 32, 0)) return 'drop';
-			if (at(sid, 18, 0)) return predictLethalHit(event, info);
+			if (isInfuriate(sid) && !dstance) return 'pass'; // tank stance only (330130)
+			if (at(sid, 18, 0) && info.fam.mode === 'charge') return predictLethalHit(event, info); // else it is an instant skill (clients/*.js)
 			if (at(sid, 10, 10, 11, 12, 13)) { predictCycloneRelease(event, info.fam, info); return 'done'; }
 			return undefined;
 		},
 
 		predicted(sid, a) {
 			const g = groupOf(sid);
-			// the chain window runs with the release itself: it is 25 % faster with the Raze glyph buff (24170) - with the bare attack
-			// speed the window opened ~50 ms late and a Vampiric Blow pressed in that gap was shown as a normal charge
+			// the chain window runs with the release, which is 25 % faster with the Raze glyph buff (24170)
 			const aspd = (a && a.speed) || api.aspd();
 			if (g === 3 && (subOf(sid) === 13 || subOf(sid) === 14)) {
 				const d = api.skills.thunderStrike;
@@ -775,13 +762,9 @@ function setup(api) {
 			void a;
 		},
 
-		// 115 client: the Thunder Strike release runs 25 % faster while abnormality 24170 (Raze glyph buff, consumed by the
-		// release) is active - server speed 1.986 / 1.486 at attack speed 1.589 / 1.189, and 1.0x without it. Without this SP learned
-		// the 1.25 after two releases and then also used it without the buff (release ended too early, block refused).
-		// P31 the same (2.25 / 1.667 / 1.986 with the buff, 1.8 / 1.333 without; SP used the
-		// learned 2.25 without the buff, Vampiric Blow went out ~170 ms too early and the server took only the resend).
+		// the Thunder Strike release runs 25 % faster while the Raze glyph buff 24170 is on. That must not be learned as its normal speed
 		skillSpeed(sid) {
-			if (at(sid, 3, 10, 11, 12, 13, 14) && api.hasAbnormal(ABN_TS_RAZE_GLYPH)) return 1.25;
+			if (at(sid, 3, 10, 11, 12, 13, 14) && api.hasAbnormal(ABN_TS_RAZE_GLYPH) && !(tsFastUntil && Date.now() + api.estimateRtt() > tsFastUntil - TS_FAST_SPARE)) return 1.25;
 			return 1;
 		},
 
@@ -790,9 +773,9 @@ function setup(api) {
 			let min = 0, from = null;
 			const a = api.action();
 			const vampChain = (id) => at(id, 15, 14);
-			const actionEnd = () => (a && vampChain(a.skillId) ? VAMP_CHAIN_END : ((a && a.normDuration) || TS_RELEASE_END));
-			if (g === 25) { min = ALT_TIMING ? actionEnd() : RAZE_AFTER_VAMP_MIN; from = ALT_TIMING ? noChainSrc : vampChain; }
-			else if (g === 4 && ALT_TIMING && a && noChainSrc(a.skillId)) { min = actionEnd(); from = noChainSrc; }
+			const actionEnd = () => (a && vampChain(a.skillId) ? VAMP_CHAIN_END : ((a && a.normDuration) || RELEASE_END));
+			if (g === 25) { min = NO_RELEASE_CHAIN ? actionEnd() : RAZE_AFTER_VAMP_MIN; from = NO_RELEASE_CHAIN ? noChainSrc : vampChain; }
+			else if (g === 4 && NO_RELEASE_CHAIN && a && noChainSrc(a.skillId)) { min = actionEnd(); from = noChainSrc; }
 			else if (g === 4) { min = FLATTEN_AFTER_RAZE_MIN; from = (id) => groupOf(id) === 25; }
 			else return 0;
 			if (!a || a.finished || !from(a.skillId)) return 0;
@@ -805,8 +788,7 @@ function setup(api) {
 			if (wait > 0) reqSendAt[g] = Date.now() + wait;
 			return wait;
 		},
-		// Before, Flatten was shown at the key press with only the request held -> hits 60-90 ms late for the animation.
-		// Raze / Flatten held by requestDelay are shown together with their request (the previous skill keeps playing until then).
+		// Raze / Flatten held by requestDelay are shown together with their request, the previous skill keeps playing until then
 		showHeldWhenSent() { return true; },
 
 		press(event, info) {
@@ -835,18 +817,17 @@ function setup(api) {
 				if (sub === 1 || sub === 31) setDstance(true, 'tank block');
 				else if (sub === 0 || sub === 30) setDstance(false, 'offensive block');
 				if (event.press && !sendingHeldBlock) {
-					// P31 too (accepted at 1747 / 1760 / 1890 / 2014, refused at 729: SP showed
-					// the block and the Cyclone pressed next, the server stayed in Flatten and started Cyclone 811 ms late)
+					// too early in Flatten the server would refuse it
 					const wait = flattenBlockWait();
 					if (wait > 0) { blockHeld = true; holdFlattenBlock(event, wait); return 'drop'; }
 				}
 				if (event.press && !sendingHeldBlock) {
-					// P31 the same (refused at 789 / 851 / 913 / 988, taken right after the server roll end)
+					// the same in the Evasive Smash roll
 					const rollWait = rollBlockWait();
 					if (rollWait > 0) { blockHeld = true; holdFlattenBlock(event, rollWait, 'roll'); return 'drop'; }
 				}
 				if (event.press && !sendingHeldBlock) {
-					const cycloneWait = cycloneBlockWait(); // server rule, both clients
+					const cycloneWait = cycloneBlockWait();
 					if (cycloneWait > 0) { blockHeld = true; holdFlattenBlock(event, cycloneWait, 'cyclone'); return 'drop'; }
 				}
 				if (event.press && !sendingHeldBlock) {
@@ -870,17 +851,16 @@ function setup(api) {
 				}
 				return undefined;
 			}
-			// 115 client: in the chain window after a Thunder Strike / Cyclone / Lethal Strike release the client asks for the
-			// Vampiric Blow chain with press=false first (press=true follows ~80 ms later) and the server starts the chain on it.
-			// The press=false goes to the server unchanged, the chain is predicted right away; the late press=true is passed on.
-			if (P115 && at(sid, 15, 0)) {
+			// rule vampChainOnRelease: after a release the client asks for the Vampiric Blow chain with press=false first (press=true
+			// follows) and the server starts it on that. It is predicted right away, both presses are passed on
+			if (VAMP_CHAIN_ON_RELEASE && at(sid, 15, 0)) {
 				if (!event.press && !vbHeld && vampWindow && !vampChainRunning() && vampReady() && lastRunningIs(['3:13', '3:14', '10:13', '18:13'])) {
 					startVampChain(event);
-					p115ChainAt = Date.now();
-					api.recordPacket('MOD', 'Vampiric Blow chain predicted on press=false (115 client)', {});
+					releaseChainAt = Date.now();
+					api.recordPacket('MOD', 'Vampiric Blow chain predicted on press=false', {});
 					return 'done';
 				}
-				if (event.press && vampChainRunning() && Date.now() - p115ChainAt < 400) {
+				if (event.press && vampChainRunning() && Date.now() - releaseChainAt < 400) {
 					vbHeld = true;
 					return 'pass';
 				}
@@ -951,7 +931,11 @@ function setup(api) {
 
 		notify(copy) {
 			if (cycSpin && running() === cycSpin.action && at(copy.skill, 10, 10, 11, 12, 13) && copy.loc) {
-				cycSpin.base = { loc: { x: copy.loc.x, y: copy.loc.y, z: copy.loc.z }, stage: Number(copy.stage) || 0 };
+				const loc = { x: copy.loc.x, y: copy.loc.y, z: copy.loc.z }, stage = Number(copy.stage) || 0;
+				const last = cycSpin.base || { loc: cycSpin.action.start, stage: 0 };
+				// a whole spin without moving: a target holds you, the next spins and the end stay there too
+				const held = stage > last.stage ? Math.hypot(loc.x - last.loc.x, loc.y - last.loc.y) < 5 : Boolean(last.held);
+				cycSpin.base = { loc, stage, held };
 			}
 			if (!dstance) return;
 			const id = copy.skill;
@@ -980,6 +964,13 @@ function setup(api) {
 		destroy() {
 			removeCycloneSlow();
 		},
+		// kept over a reload of the mod: the server does not send them again
+		saveState() { return { dstance, vampReadyAt, cycloneCdUntil }; },
+		loadState(s) {
+			setDstance(Boolean(s.dstance), 'reload');
+			vampReadyAt = Number(s.vampReadyAt) || 0;
+			cycloneCdUntil = Number(s.cycloneCdUntil) || 0;
+		},
 		bugState() {
 			return `dstance=${dstance ? 1 : 0} flurry=${flurry()} vamp=${vampWindow ? 'open' : '-'}${queuedVamp ? '(queued)' : ''} vampReady=${vampReady() ? 1 : 0} glyphs=S${staggerGlyph}R${razeGlyph}M${mockGlyph} slow=${fakeCycloneSlow ? 1 : 0}`;
 		}
@@ -989,6 +980,7 @@ function setup(api) {
 module.exports = {
 	NAME: 'Berserker-SP',
 	CMD: 'zerk',
+	OLD_SWITCH_NAMES: { infuriate: 'enrage' },
 	CLASS_LABEL: 'Berserker',
 	JOB: 3,
 	AUTHORS: 'DTmaik',
@@ -1012,16 +1004,16 @@ module.exports = {
 		{ key: 'thunderStrike', prop: 'distance', old: [70], value: 87 },
 		{ key: 'vampiricBlow', prop: 'distance', old: [70], value: 87 },
 		{ key: 'flatten', prop: 'distance', old: [75], value: 106 },
-		// server charge stages of both ~623 ms at attack speed 1.28 (= 797 at 1.0, 800 in the skill data): with 770 the Lethal Strike
-		// levels came ~50 ms more than one ping before the server
+		{ key: 'triumphantShout', prop: 'duration', old: [815], value: 700 },
+		// 800 per charge stage: with 770 the Lethal Strike levels came before the server
 		{ key: 'vampiricBlow', prop: 'chargeStages', old: [[780, 780, 780]], value: [800, 800, 800] },
 		{ key: 'lethalStrike', prop: 'chargeStages', old: [[770, 770, 770]], value: [800, 800, 800] }
 	],
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
-		SPOOF_GRANT_DESCRIPTION: 'When you let go of a charge key, the release starts right away instead of waiting for the server to allow it (one ping). May desync with high jitter (!zerk grant)',
+		SPOOF_GRANT_DESCRIPTION: 'Charged skills release as soon as you let go, without waiting a ping for the server. Can desync if your ping jumps around (!zerk grant)',
 		DISABLE_CHARGE: false,
-		DISABLE_CHARGE_DESCRIPTION: 'Disables the charge display of Thunder Strike, Cyclone, Vampiric Blow and Lethal Strike (for unstable connections) (!zerk charge)'
+		DISABLE_CHARGE_DESCRIPTION: 'Turns off the charge display of Thunder Strike, Cyclone, Vampiric Blow and Lethal Strike, for unstable connections (!zerk charge)'
 	},
 	COMMANDS: {
 		grant: { key: 'SPOOF_GRANT', label: 'No ping delay on charge release' },

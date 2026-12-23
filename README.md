@@ -1,49 +1,52 @@
 # Skill-Prediction
 
-A TERA Toolbox mod for Classic TERA. Your skills play the moment you press them.
-One mod for all supported classes, it picks the right one when you log in.
+Skill prediction for Classic TERA, as a Tera Toolbox mod. Your skills start when you press
+them instead of one ping later.
 
-Made mainly for the [OSTO](https://oldschool.to/) server. It should also work on other
-Classic TERA servers.
+It's one mod for all classes and loads the right one when you log in: Berserker, Gunner,
+Archer, Sorcerer, Reaper, Slayer, Lancer, Warrior, Priest and Mystic.
 
-**64-bit client:** works too, the mod detects it on its own (its settings are kept separately in `data-p115`). Not everything has been tested on it yet.
-
-Supported: Berserker, Gunner, Archer, Sorcerer, Reaper, Slayer, Lancer, Warrior,
-Priest, Mystic.
+It's made mainly for [OSTO](https://oldschool.to/), but other Classic TERA servers should work
+too. The 64-bit client of OSTO should also work, it just isn't 100% tested yet.
 
 ## Install
 
 1. Download this repository (Code > Download ZIP) and extract it.
-2. Put the folder in your Toolbox `mods` folder and name it `Skill-Prediction`.
-3. Remove/Disable other Skill-Prediction modules in your Toolbox, also Remove/Disable the mod `omnidirectional` and the mod `no-more-boss-desyncs`, as both are already built into this mod.
+2. Put the folder into the `mods` folder of your Toolbox and name it `Skill-Prediction`.
+3. Remove or disable every other skill prediction mod. Also remove `omnidirectional` and
+   `no-more-boss-desyncs`, both are already built in here.
 
-Do not run it together with another skill prediction mod.
+After that it updates itself when you start the Toolbox.
+
+## Old version
+
+There was a big update. If the new version causes problems for you, the old one is still here:
+[Skill-Prediction-OLD](https://github.com/DTmaik/Skill-Prediction-OLD). It won't get any more
+updates, and you can't run both at the same time.
 
 ## Commands
 
-Every class has its own command: `!zerk`, `!gunner`, `!archer`, `!sorc`,
-`!reaper`, `!slayer`, `!lancer`, `!warrior`, `!priest`, `!mystic`. On its own
-it shows all options of that class and whether they are on.
+Every class has its own command: `!zerk`, `!gunner`, `!archer`, `!sorc`, `!reaper`, `!slayer`,
+`!lancer`, `!warrior`, `!priest`, `!mystic`. Type it alone to see all options of that class.
 
 | Command | What it does |
 | --- | --- |
-| `!<class>` | List of options with their state |
-| `!<class> on` / `off` | Turn it on or off |
-| `!<class> disable <skill>` / `enable <skill>` | Turn the prediction of one skill off or on, for example `!lancer disable backstep`. That skill then works like without the mod, all others stay predicted. Saved in the config (`SKILL_PREDICTION`). Without a name it lists the skill names |
-| `!<class> omni` | Omnidirectional skills: hold W, A, S or D with Backstep, Teleport Jaunt, Fiery Escape, a charging dash and similar, and the skill goes that way (off by default, not for Berserker and Reaper) |
-| `!<class> bug [note]` | Save a log for bug reports |
-| `!<class> reload` | Read the config again after editing it by hand |
-| `!sp ping <ms>` | Set your ping once for all classes (`!sp ping` shows it) |
-| `!sp omnikeys <keys>` | Your movement keys for `omni`, in the order forward, left, back, right, for all classes. For example `!sp omnikeys zqsd` (AZERTY) or your own keys like `gfde`. `!sp omnikeys wasd` is the default |
-| `!sp bosssync` | Boss sync on/off (on by default, all classes): after every attack the boss is put where the server has it, so attacks, dashes and lock-ons go to the real spot (like the mod `no-more-boss-desyncs`) |
+| `!<class> on` / `off` | Turns the prediction on or off |
+| `!<class> disable <skill>` / `enable <skill>` | Turns a single skill off or on, e.g. `!lancer disable backstep`. It then works like without the mod. Leave the name out to see all skill names |
+| `!<class> omni` | Hold W, A, S or D and Backstep, Teleport Jaunt, Fiery Escape, a charging dash and so on go that way. Off by default, not for Berserker and Reaper |
+| `!<class> bug [note]` | Saves a log for a bug report |
+| `!<class> reload` | Reads the config again after you edited the file |
+| `!sp ping <ms>` | Sets your ping for all classes. `!sp ping` shows it |
+| `!sp omnikeys <keys>` | Other movement keys for `omni`, in the order forward, left, back, right: `!sp omnikeys zqsd` for AZERTY, or your own like `gfde`. Default is `wasd` |
+| `!sp bosssync` | Boss sync on/off, on by default. After every attack the boss is put where the server has it, so your dashes and lock-ons go to the right spot (same as `no-more-boss-desyncs`) |
 
-Some class options:
+Options per class:
 
 | Class | Options |
 | --- | --- |
-| Berserker | `grant`, `charge` (charge release without ping, charge display) |
-| Gunner | `burst [ms]` Burst Fire speed, `grant`, `charge`, `abproj` |
-| Archer | `rf [ms]` Rapid Fire speed, `grant`, `charge`, `rfstop` |
+| Berserker | `grant` (no ping delay when you release a charge), `charge` (charge display) |
+| Gunner | `burst [ms]` (Burst Fire speed), `grant`, `charge`, `abproj` |
+| Archer | `rf [ms]` (Rapid Fire speed), `grant`, `charge`, `rfstop` |
 | Sorcerer | `grant`, `charge`, `lockon`, `lockcast` |
 | Reaper | `slowgrim` |
 | Slayer | `backstab` |
@@ -52,11 +55,10 @@ Some class options:
 | Priest | `lockon`, `lockcast`, `grant`, `charge` |
 | Mystic | `lockon`, `lockcast`, `motes`, `stun`, `boomerang` |
 
-Settings are saved per class in `data/<class>/config.json`. Every option has a
-short description there.
+The settings are in `data/<class>/config.json` (`data-p115` on the 64-bit client), with a short
+description for every option.
 
-## Reporting problems
+## Bugs
 
-Right after something goes wrong, type `!<class> bug` (for example
-`!priest bug no animations`) and send the newest file from the `bug_reports`
-folder with a short description.
+Type `!<class> bug` right after it happened, for example `!priest bug no animations`. Then
+send the newest file from the `bug_reports` folder and say what went wrong.

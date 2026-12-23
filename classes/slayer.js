@@ -12,7 +12,7 @@ const DEFAULT_SKILLS = {
 	overhandStrike: { name: 'Overhand Strike', duration: 3360, chainDuration: 1315, distance: 170, chainDistance: 116 },
 
 	ultimateOverhand: { name: 'Ultimate Overhand Strike', duration: 3360, chainDuration: 1320, distance: 170, chainDistance: 116 },
-	leapingStrike: { name: 'Leaping Strike', duration: 2180, distance: 100 },
+	leapingStrike: { name: 'Leaping Strike', duration: 2180, distance: 250 },
 	retaliate: { name: 'Retaliate' },
 	heartThrust: { name: 'Heart Thrust', duration: 2320, distance: 180 },
 	stunningBackhand: { name: 'Skill 13 (S_SB)', duration: 2140, distance: 65 },
@@ -104,7 +104,6 @@ const KDS_CHAIN_FROM = ['14:0', '14:1', '14:2'];
 const KDS_ALLOWED_DURING = [18, 19, 5, 20, 14];
 const ABN_SECOND_ROLL = 301200;
 const CHARGE_END_FALLBACK = 500;
-const CHARGE_END_P115 = 40;
 
 const LEGACY = {
 	dirs: ['neuesSlayerSP'],
@@ -124,7 +123,7 @@ const LEGACY = {
 
 function setup(api) {
 	const { groupOf, subOf, baseOf, getSkillId } = api;
-	const P115 = Boolean(api.dispatch && api.dispatch.isP115); // OSTO 115 hybrid client (see p115.js)
+	const CHARGING_SLASH_END = api.rule('chargingSlashEnd', 0); // ms after the way is done, 0 = ends with the server
 	const at = (id, g, ...subs) => groupOf(id) === g && (subs.length === 0 || subs.includes(subOf(id)));
 	const running = () => { const a = api.action(); return a && !a.finished ? a : null; };
 	const runningGroup = () => { const a = running(); return a ? groupOf(a.skillId) : -1; };
@@ -143,9 +142,8 @@ function setup(api) {
 	let ultUntil = 0;
 	let heldDB = null;
 	let held = null;
-	// a held request that reaches the server just before the end of the previous skill is ignored without an answer (115 client bug
-	// report 2026-12-04: Whirlwind sent 78 ms before the Overhand Strike end arrived -> no server stage, ghost) -> once that end comes,
-	// it is sent once more if the server has not started it
+	// a held request that comes just before the end of the previous skill is ignored: sent once more after that end if the server has not
+	// started it
 	const END_REPEAT_WAIT = 30;
 	let endRepeat = null;
 	const mismatch = new Set();
@@ -171,9 +169,19 @@ function setup(api) {
 		const a = api.action();
 		const sv = api.serverActive();
 		if (!a || !a.finished || !sv || !sameSkill(sv.id, a.skillId) || !a.speed) return -Infinity;
-		return sv.at + a.normDuration / a.speed - api.estimateRtt() - Date.now();
+		return sv.start + a.normDuration / a.speed - api.estimateRtt() - Date.now();
+	}
+	// the same for the shortest / longest it played that skill the last times
+	function serverEndRange(busy) {
+		if (busy === -Infinity) return [busy, busy];
+		const a = api.action();
+		return api.serverLengthRange(api.serverActive().id, a.normDuration).map(len => busy + (len - a.normDuration) / a.speed);
 	}
 	const chainFrom = (list, extra) => { const s = sourceSkill(extra); return Boolean(s && api.matchesAny(plain(s), list)); };
+	// skills the server does not chain Overhand Strike from, the Ultimate one neither
+	const OHS_NO_CHAIN = api.rule('ohsNoChainAfter', []);
+	const ohsRefusedDuring = (id) => api.matchesAny(plain(id), OHS_NO_CHAIN);
+	const ohsChain = () => { const s = sourceSkill(); return Boolean(s && api.matchesAny(plain(s), api.chainFrom(8, OHS_CHAIN_FROM)) && !ohsRefusedDuring(s)); };
 
 	function predictCombo(event, info, a) {
 		const sid = info.sid;
@@ -286,11 +294,10 @@ function setup(api) {
 		a.dest = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
 		const travel = Math.hypot(event.loc.x - a.start.x, event.loc.y - a.start.y);
 
-		// 115 client: the server dash runs ~travel/434*970 + 13-30 ms (travel 102-111: 250-272 ms). With the 500 ms
-		// fallback our Charging Slash always ended only with the server end (a ping late, next skill ~96 ms later) - now just after it.
-		a.normDuration = Math.max(d.minDuration || 0, (travel / d.distance) * d.duration) + (P115 ? CHARGE_END_P115 : CHARGE_END_FALLBACK);
+		// the server dash takes ~travel/434*970 + 13-30 ms: Charging Slash ends with it instead of a ping later
+		a.normDuration = Math.max(d.minDuration || 0, (travel / d.distance) * d.duration) + (CHARGING_SLASH_END || CHARGE_END_FALLBACK);
 		let ms = a.normDuration / (a.speed || 1);
-		if (P115) {
+		if (CHARGING_SLASH_END) {
 			// the server started the dash late (skill before it ran longer there): our end follows its start, so the next skill is not early
 			const ack = api.serverSkillAckAt(a.skillId);
 			if (ack >= a.startedAt) ms = Math.max(ms, ack - api.estimateRtt() - a.startedAt + ms);
@@ -305,7 +312,41 @@ function setup(api) {
 		api.clearTimeout(h.timer);
 		api.recordPacket('MOD->S', h.name + ' [held Distant Blade hit sent]', { skill: api.skillLabel(getSkillId(h.event.skill)) });
 		api.dispatch.toServer(h.name, h.version, h.event);
+		dbSent = Object.assign({ sentAt: Date.now(), tries: 0, open: 1 }, h);
+		const s = dbSent;
+		for (const ms of DB_COPIES) api.setTimeout(() => { if (dbSent === s && running() === s.action) sendDB(s); }, ms);
 	}
+	// a hit that comes a few ms before the previous one ends is refused. dbCopies: every held hit is asked for again after these times. If
+	// all of them are refused it is asked for once more
+	let dbSent = null, dbPressed = null;
+	const DB_COPIES = api.rule('dbCopies', []);
+	const DB_TRIES = 2, DB_AGAIN_GAP = 40; // ms between the arrivals (low ping)
+	// when a hit has to go out to arrive right after the hit sv the server plays now
+	const dbSendIn = (sv, speed) => sv.at + (api.skills.distantBlade.durations[subOf(sv.id)] || 600) / speed - api.estimateRtt() + HOLD_ARRIVE_AFTER - Date.now();
+	function sendDB(h) {
+		h.open++;
+		h.lastAt = Date.now();
+		api.dispatch.toServer(h.name, h.version, h.event);
+	}
+	api.hook('S_CANNOT_START_SKILL', 4, { order: -1000 }, (event) => {
+		const h = dbSent;
+		if (!h || !api.predicting() || !h.open || getSkillId(event.skill) !== getSkillId(h.event.skill)) return;
+		if (Date.now() - (h.lastAt || h.sentAt) > api.estimateRtt() * 2 + 100) return;
+		h.open--;
+		const a = running(), sv = api.serverActive();
+		const waiting = () => running() === a && dbSent === h && api.serverSkillAckAt(getSkillId(h.event.skill)) < h.sentAt;
+		if (h.open || api.serverSkillAckAt(getSkillId(h.event.skill)) >= h.sentAt) return false; // another one is on its way or was taken
+		if (!a || a !== h.action || h.tries >= DB_TRIES) return;
+		h.tries++;
+		const wait = Math.max(0, DB_AGAIN_GAP - api.estimateRtt(), sv && groupOf(sv.id) === 14 && subOf(sv.id) < subOf(a.skillId) ? dbSendIn(sv, a.speed || api.aspd() || 1) : 0);
+		const again = () => {
+			if (!waiting()) return;
+			api.recordPacket('MOD->S', h.name + ' [Distant Blade hit sent again: refused, the server still played the previous hit]', { skill: api.skillLabel(a.skillId) });
+			sendDB(h);
+		};
+		if (wait > 0) api.setTimeout(again, wait); else again();
+		return false;
+	});
 	// Soaria
 	function predictHeldDB(event, info, sv) {
 		const sid = info.sid;
@@ -313,14 +354,13 @@ function setup(api) {
 		const sub = subOf(sid);
 		const durs = api.skills.distantBlade.durations;
 		const prev = api.action();
-		const prevSpeed = prev && prev.speed ? prev.speed : api.aspd();
-		const serverEnd = sv.at + (durs[subOf(sv.id)] || 600) / prevSpeed;
+		const sendIn = dbSendIn(sv, prev && prev.speed ? prev.speed : api.aspd());
 		const b = api.startAction(event, sid, { duration: durs[sub] || 600, requestId: sid });
 		api.applyLocks(Object.assign({}, fam, (fam.bySub || {})[sub] || {}), sid, b);
 		if (heldDB) api.clearTimeout(heldDB.timer);
-		heldDB = { name: info.name, version: info.version, event: api.copyEvent(event), timer: null };
+		heldDB = { name: info.name, version: info.version, event: api.copyEvent(event), timer: null, action: b };
 
-		heldDB.timer = api.setTimeout(sendHeldDB, Math.max(0, serverEnd - api.estimateRtt() + HOLD_ARRIVE_AFTER - Date.now()));
+		heldDB.timer = api.setTimeout(sendHeldDB, Math.max(0, sendIn));
 		api.recordPacket('MOD', 'Distant Blade hit held back (server still plays the previous hit)', { skill: api.skillLabel(sid) });
 		api.setLastSkill(sid, event);
 		return 'drop';
@@ -331,9 +371,9 @@ function setup(api) {
 		const h = held;
 		if (!h) return;
 		held = null;
-		api.clearTimeout(h.timer);
 		api.recordPacket('MOD->S', h.name + ' [held skill sent]', { skill: api.skillLabel(getSkillId(h.event.skill)) });
 		api.dispatch.toServer(h.name, h.version, h.event);
+		if (h.copies && !atServerEnd) api.scheduleRetries(h.name, h.version, h.event, h.copies);
 		const sv = api.serverActive();
 		endRepeat = !atServerEnd && sv ? { name: h.name, version: h.version, event: h.event, g: groupOf(getSkillId(h.event.skill)), srcGroup: groupOf(sv.id), sentAt: Date.now() } : null;
 	}
@@ -352,13 +392,13 @@ function setup(api) {
 	}
 	function canInterrupt(g, sid, srcGroup) {
 		if (g === 4 || g === 10) return true;
-		if (g === 2) return KDS_ALLOWED_DURING.includes(srcGroup) || chainFrom(KDS_CHAIN_FROM, DB_CHAIN_EXTRA);
-		if (g === 8) return chainFrom(OHS_CHAIN_FROM);
-		if (g === 24) return chainFrom(EVI_CHAIN_FROM);
-		if (g === 23) return chainFrom(MS_CHAIN_FROM);
+		if (g === 2) return KDS_ALLOWED_DURING.includes(srcGroup) || chainFrom(api.chainFrom(2, KDS_CHAIN_FROM), DB_CHAIN_EXTRA);
+		if (g === 8) return ohsChain();
+		if (g === 24) return chainFrom(api.chainFrom(24, EVI_CHAIN_FROM));
+		if (g === 23) return chainFrom(api.chainFrom(23, MS_CHAIN_FROM));
 		return false;
 	}
-	function predictHeld(event, info, busy) {
+	function predictHeld(event, info, wait, copies) {
 		const sid = info.sid;
 		const g = groupOf(sid);
 		const fam = info.fam;
@@ -370,11 +410,10 @@ function setup(api) {
 			api.applyLocks(Object.assign({}, fam, (fam.bySub || {})[sub] || {}), sid, b);
 		} else predictChained(event, info, fam.key, false);
 		afterPredicted(sid, api.action());
-		if (held) api.clearTimeout(held.timer);
-		held = { name: info.name, version: info.version, event: api.copyEvent(event), timer: null };
-		held.timer = api.setTimeout(sendHeld, Math.max(0, busy + HOLD_ARRIVE_AFTER));
-		api.recordPacket('MOD', 'Skill held back (server still plays the previous skill)', { skill: api.skillLabel(sid), busy: Math.round(busy) });
+		const h = held = { name: info.name, version: info.version, event: api.copyEvent(event), copies };
+		api.recordPacket('MOD', 'Skill held back (server still plays the previous skill)', { skill: api.skillLabel(sid), wait: Math.round(wait) });
 		api.setLastSkill(sid, event);
+		api.exactTimeout(() => { if (held === h) sendHeld(); }, wait);
 		return 'drop';
 	}
 	function afterPredicted(sid, a) {
@@ -384,6 +423,17 @@ function setup(api) {
 		if (g === 16 && GLYPH_FURY_TO_WW.some(api.isGlyph)) furyWWUntil = Date.now() + FURY_WW_MS;
 
 		if (g === 3) furyWWUntil = 0;
+	}
+
+	// the server started our skill late: our animation ends that much later, else we run further ahead with every skill
+	function resync(event, sid) {
+		const a = running();
+		if (!a || a.resynced || event.stage !== 0 || a.skillId !== sid || [17, 19].includes(groupOf(sid))) return;
+		a.resynced = true;
+		const late = Date.now() - a.startedAt - api.estimateRtt();
+		if (late < 30 || late > 1500 || !a.endAt) return;
+		api.scheduleActionEnd(a, a.endAt - a.startedAt + late);
+		api.recordPacket('MOD', 'Server started it late: our animation ends later', { skill: api.skillLabel(a.skillId), late: Math.round(late) });
 	}
 
 	function variantMismatch(event, sid) {
@@ -456,31 +506,36 @@ function setup(api) {
 
 			if (g !== 1) resetCombo();
 			const a = running();
+			// the server ignores it until that skill is over: not shown, the skill plays on
+			if (a && g === 8 && ohsRefusedDuring(a.skillId)) return 'pass';
 
 			if (!a && info.fam.mode !== 'passthrough' && info.fam.mode !== 'stages' && !(g === 14 && subOf(sid) > 0)) {
 				const busy = serverBusyLeft();
 				const src = api.action();
-				if (busy + HOLD_ARRIVE_AFTER > 0 && !canInterrupt(g, sid, src ? groupOf(src.skillId) : -1)) return predictHeld(event, info, busy);
+				// a second request of the first combo hit could do something
+				const h = at(sid, 1, 0) ? (busy + HOLD_ARRIVE_AFTER > 0 ? { wait: busy + HOLD_ARRIVE_AFTER } : null) : api.afterEnd(...serverEndRange(busy));
+				if (h && !canInterrupt(g, sid, src ? groupOf(src.skillId) : -1)) return predictHeld(event, info, h.wait, h.copies);
 			}
 			if (g === 1) return predictCombo(event, info, a);
-			if (g === 2 && subOf(sid) === 0) return predictChained(event, info, 'knockdownStrike', chainFrom(KDS_CHAIN_FROM, DB_CHAIN_EXTRA));
+			if (g === 2 && subOf(sid) === 0) return predictChained(event, info, 'knockdownStrike', chainFrom(api.chainFrom(2, KDS_CHAIN_FROM), DB_CHAIN_EXTRA));
 			if (g === 14 && subOf(sid) > 0) {
 				const sv = api.serverActive();
 				if (sv && groupOf(sv.id) === 14 && subOf(sv.id) < subOf(sid)) return predictHeldDB(event, info, sv);
+				dbPressed = { name: info.name, version: info.version, event: api.copyEvent(event) };
 			}
 			if (g === 8 && subOf(sid) === 0) {
-				const chain = chainFrom(OHS_CHAIN_FROM);
+				const chain = ohsChain();
 				if (chain) api.unlock('23:0');
 
 				if (ultimateActive()) return predictChained(event, info, 'ultimateOverhand', chain, null, ultBase);
 				return predictChained(event, info, 'overhandStrike', chain);
 			}
 			if (g === 24 && subOf(sid) === 0) {
-				const chain = chainFrom(EVI_CHAIN_FROM);
+				const chain = chainFrom(api.chainFrom(24, EVI_CHAIN_FROM));
 				if (chain) api.unlock('23:0');
 				return predictChained(event, info, 'eviscerate', chain);
 			}
-			if (g === 23 && subOf(sid) === 0) return predictChained(event, info, 'measuredSlice', chainFrom(MS_CHAIN_FROM));
+			if (g === 23 && subOf(sid) === 0) return predictChained(event, info, 'measuredSlice', chainFrom(api.chainFrom(23, MS_CHAIN_FROM)));
 			return undefined;
 		},
 		targeted(event, info) {
@@ -497,11 +552,14 @@ function setup(api) {
 		},
 		predicted(sid, a) {
 			afterPredicted(sid, a);
+			if (at(sid, 14) && dbPressed) dbSent = Object.assign(dbPressed, { action: a || running(), sentAt: Date.now(), tries: 0, open: 1 });
+			dbPressed = null;
 		},
 		serverStage(event, sid) {
 			if (at(sid, 6) && event.stage === 0 && !api.config.DISABLE_BACKSTAB) backstabStarted(event);
 			if (groupOf(sid) === 25) ultBase = baseOf(sid);
 			variantMismatch(event, sid);
+			if (!mismatch.has(event.id)) resync(event, sid);
 			return undefined;
 		},
 		serverEnd(event, sid) {
@@ -542,7 +600,6 @@ function setup(api) {
 			furyWWUntil = 0;
 			if (heldDB) api.clearTimeout(heldDB.timer);
 			heldDB = null;
-			if (held) api.clearTimeout(held.timer);
 			held = null;
 			endRepeat = null;
 			mismatch.clear();
@@ -580,6 +637,7 @@ module.exports = {
 		{ key: 'knockdownStrike', prop: 'duration', old: [2835], value: 3110 },
 		{ key: 'knockdownStrike', prop: 'distance', old: [100], value: 175 },
 		{ key: 'heartThrust', prop: 'distance', old: [100], value: 180 },
+		{ key: 'leapingStrike', prop: 'distance', old: [100], value: 250 },
 		{ key: 'eviscerate', prop: 'chainDuration', old: [1500], value: 1525 },
 
 		{ key: 'distantBlade', prop: 'durations', old: [[585, 590, 1495], [610, 595, 1480], [580, 605, 1495], [590, 590, 1500]], value: [590, 585, 1495] },
@@ -599,7 +657,7 @@ module.exports = {
 	NO_SPEED_LEARN: true,
 	EXTRA_CONFIG: {
 		DISABLE_BACKSTAB: false,
-		DISABLE_BACKSTAB_DESCRIPTION: 'Disables the Backstab prediction: Backstab then runs completely through the server (one ping later, but the camera always turns like without the mod) (!slayer backstab)'
+		DISABLE_BACKSTAB_DESCRIPTION: 'Turns off the Backstab prediction. Backstab then comes a ping later, but the camera always turns like without the mod (!slayer backstab)'
 	},
 	COMMANDS: {
 		backstab: { key: 'DISABLE_BACKSTAB', label: 'Backstab prediction', invert: true }

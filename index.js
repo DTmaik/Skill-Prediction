@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const createPrediction = require('./core');
 const omni = require('./omni');
-const p115 = require('./p115');
+const clients = require('./clients');
+const packets = require('./clients/packets');
 const startBossSync = require('./bosssync');
 
 const CLASS_FILES = ['zerk', 'gunner', 'archer', 'sorc', 'reaper', 'slayer', 'lancer', 'warrior', 'priest', 'mystic'];
@@ -21,7 +22,7 @@ for (const file of CLASS_FILES) {
 	}
 }
 
-// first start with a data folder of its own: take the class settings and learned values of data/<class>/*.json as starting point
+// first start on a client with a data folder of its own: take the class settings and learned values of data/<class>/*.json
 function seedClientData(from, to) {
 	if (fs.existsSync(to)) return;
 	try {
@@ -41,30 +42,23 @@ function seedClientData(from, to) {
 	}
 }
 
+const KEPT_KEY = '__skillPredictionKept', KEEP_MS = 10 * 60 * 1000;
+
 module.exports = function SkillPrediction(dispatch) {
 	console.log('[Skill-Prediction] by Soaria');
 
-	// OSTO 115 hybrid client: same P31 server, but 115.02 packets. p115.js translates them, the prediction itself is unchanged.
-	// Class settings / learned values of the 115 client live in data-p115/<class>/ (first start: copied from data/), so the two clients
-	// never overwrite each other's learned values. data/shared.json (ping, omni keys) is used by both.
-	const P115 = p115.isP115(dispatch);
-	// client of the bug report: the OSTO 115 hybrid client is the 64-bit one, all others are 32-bit
-	const PROTOCOL = (() => { try { return Number((dispatch.dispatch || dispatch).protocolVersion) || 0; } catch (e) { return 0; } })();
-	// servers with timings of their own: their learned values stay apart (data-alt/<class>/, first start copied from data/)
-	const ALT_TIMING = !P115 && PROTOCOL >= 289000 && PROTOCOL < 300000;
-	const CLIENT = {
-		name: P115 ? '64-bit (OSTO 115 hybrid client)' : ALT_TIMING ? '32-bit client' : '32-bit (P31 client)',
-		protocol: PROTOCOL
-	};
-	if (P115) {
-		dispatch = p115.wrap(dispatch, (msg) => console.log(`[Skill-Prediction] 115 client: ${msg}`));
-		console.log('[Skill-Prediction] 115 client detected - packets are translated, data in data-p115/');
+	// which client / server this is (clients/*.js). Each client keeps its settings and learned values apart (first start: copied from
+	// data/), data/shared.json (ping, omni keys) is used by all
+	const client = clients.detect(dispatch);
+	if (client.packets) {
+		dispatch = packets.wrap(dispatch, client.packets, (msg) => console.log(`[Skill-Prediction] ${client.packets.label}: ${msg}`));
+		console.log(`[Skill-Prediction] ${client.packets.label} detected, data in ${client.dataDir}/`);
 	}
-	const DATA_ROOT = path.join(__dirname, P115 ? 'data-p115' : ALT_TIMING ? 'data-alt' : 'data');
-	if (P115 || ALT_TIMING) seedClientData(path.join(__dirname, 'data'), DATA_ROOT);
+	const DATA_ROOT = path.join(__dirname, client.dataDir);
+	if (client.dataDir !== 'data') seedClientData(path.join(__dirname, 'data'), DATA_ROOT);
 
 	(function loadLocalDefinitions() {
-		if (P115) return; // only needed for the P31 protocol (packets do not exist on the 115 client)
+		if (!client.definitions) return; // these packets do not exist on the newer clients
 		const proxyDispatch = dispatch.dispatch || dispatch;
 		if (typeof proxyDispatch.addDefinition !== 'function') return;
 		let files = [];
@@ -75,6 +69,13 @@ module.exports = function SkillPrediction(dispatch) {
 			try { proxyDispatch.addDefinition(m[1], parseInt(m[2], 10), path.join(__dirname, file), false); } catch (e) {  }
 		}
 	})();
+
+	const defs = Object.values(CLASSES);
+
+	// state of the last instance: some live reloads hand nothing over, and the glyphs are only sent at login
+	const kept = global[KEPT_KEY];
+	global[KEPT_KEY] = null;
+	let restored = false;
 
 	let active = null;
 	let me = { cid: null, model: 0, job: -1 };
@@ -89,7 +90,7 @@ module.exports = function SkillPrediction(dispatch) {
 		try {
 			const inst = createPrediction(dispatch, def, {
 				modDir: __dirname,
-				client: CLIENT,
+				client,
 				dataDir: path.join(DATA_ROOT, def.DATA_DIR || def.CMD),
 				initialState
 			});
@@ -103,7 +104,7 @@ module.exports = function SkillPrediction(dispatch) {
 		const job = (state.model - 10101) % 100;
 		me = { cid: state.cid, model: state.model, job };
 		const def = CLASSES[job];
-		if (!def) { stopActive(); return; }
+		if (!def || !defs.includes(def)) { stopActive(); return; }
 		if (active && active.def === def) return;
 		startClass(def, state);
 	}
@@ -127,10 +128,9 @@ module.exports = function SkillPrediction(dispatch) {
 		if (active && active.def === def) return active.inst.handleCommand(args);
 		sendChat(def.NAME, `Only active while you play a ${def.CLASS_LABEL}.`);
 	}
-	const defs = Object.values(CLASSES);
 
 	const SP_NAME = 'Skill-Prediction';
-	const sharedPath = path.join(__dirname, 'data', 'shared.json'); // ping / omni keys: the same for both clients (core.js reads it from data/ too)
+	const sharedPath = path.join(__dirname, 'data', 'shared.json'); // ping / omni keys: the same for all clients (core.js reads it from data/ too)
 	const configOf = (def) => path.join(DATA_ROOT, def.DATA_DIR || def.CMD, 'config.json');
 	function readJson(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) { return null; } }
 	// settings for all classes (ping, omni keys) in data/shared.json
@@ -142,13 +142,22 @@ module.exports = function SkillPrediction(dispatch) {
 		const shared = readJson(sharedPath);
 		if (shared && shared.OMNI_KEYS) omni.setKeys(shared.OMNI_KEYS);
 	}
+	// once after the big update, with your first step in game (UPDATE_NOTE in data/shared.json: not again for other characters)
+	let updateNote = !(readJson(sharedPath) || {}).UPDATE_NOTE;
+	dispatch.hook('C_PLAYER_LOCATION', 5, { order: 1000 }, () => {
+		if (!updateNote) return;
+		updateNote = false;
+		try { writeShared({ UPDATE_NOTE: 1 }); } catch (e) { console.error('[Skill-Prediction] data/shared.json could not be saved:', e); }
+		sendChat(SP_NAME, 'Skill-Prediction got a big update. If you run into bugs you can still use the old version, but it won\'t get any more updates:');
+		sendChat(SP_NAME, '<font color="#FFD700">github.com/DTmaik/Skill-Prediction-OLD</font>');
+	});
 	// boss sync for all classes (bosssync.js), on unless data/shared.json has BOSS_SYNC: false
 	let bossSyncOn = (() => { const shared = readJson(sharedPath); return !(shared && shared.BOSS_SYNC === false); })();
 	const bossSync = startBossSync(dispatch, () => bossSyncOn);
 	function bossSyncCommand() {
 		bossSyncOn = !bossSyncOn;
 		try { writeShared({ BOSS_SYNC: bossSyncOn }); } catch (e) { console.error(`[${SP_NAME}] data/shared.json could not be saved:`, e); }
-		sendChat(SP_NAME, `Boss sync: ${bossSyncOn ? 'on - bosses are put where the server has them after every attack' : 'off'} (all classes). Remove the mod "no-more-boss-desyncs" when this is on.`);
+		sendChat(SP_NAME, `Boss sync: ${bossSyncOn ? 'on, after every attack the boss stands where the server has it' : 'off'} (all classes). Remove the mod "no-more-boss-desyncs" when this is on.`);
 	}
 	function omniKeysCommand(arg) {
 		if (arg === undefined) return sendChat(SP_NAME, `Omni keys (forward, left, back, right): ${omni.keyNames().toUpperCase()}. Change: sp omnikeys zqsd (AZERTY) or your own 4 keys, default: sp omnikeys wasd`);
@@ -217,22 +226,35 @@ module.exports = function SkillPrediction(dispatch) {
 		}
 	});
 
+	const saveState = () => ({ me, inner: active ? active.inst.saveState() : null });
+	function loadState(state) {
+		if (!state || !state.me || state.me.cid === null || state.me.cid === undefined) return;
+		const inner = state.inner || {};
+		selectClass({ cid: state.me.cid, model: state.me.model, enabled: inner.enabled !== false, aspd: inner.aspd, glyphState: inner.glyphState, player: inner.player });
+		if (active && state.inner) active.inst.loadState(state.inner);
+	}
+
 	try {
 		const g = dispatch.game && dispatch.game.me;
-		if (g && g.gameId && g.templateId) selectClass({ cid: g.gameId, model: g.templateId, enabled: true, player: playerOf(g) });
+		if (g && g.gameId && g.templateId) {
+			const age = kept && kept.inner && String(kept.me.cid) === String(g.gameId) && kept.me.model === g.templateId ? Date.now() - kept.inner.at : Infinity;
+			if (age < KEEP_MS) {
+				// switched on again later: only what still holds then (glyphs, learned speeds, cooldowns)
+				if (age > 5000) Object.assign(kept.inner, { enabled: true, aspd: 0, partyIds: [], partyByPlayer: [], petIds: [] });
+				loadState(kept);
+				restored = true;
+			} else selectClass({ cid: g.gameId, model: g.templateId, enabled: true, player: playerOf(g) });
+		}
 	} catch (e) {}
 
 	return {
-		saveState() {
-			return { me, inner: active ? active.inst.saveState() : null };
-		},
+		saveState,
 		loadState(state) {
-			if (!state || !state.me || state.me.cid === null || state.me.cid === undefined) return;
-			const inner = state.inner || {};
-			selectClass({ cid: state.me.cid, model: state.me.model, enabled: inner.enabled !== false, aspd: inner.aspd, glyphState: inner.glyphState, player: inner.player });
-			if (active && state.inner) active.inst.loadState(state.inner);
+			if (restored) { restored = false; return; } // already taken over from the last instance
+			loadState(state);
 		},
 		destructor() {
+			try { global[KEPT_KEY] = active ? saveState() : null; } catch (e) {}
 			stopActive();
 			try { require('./omni').stop(); } catch (e) {}
 			try { bossSync.stop(); } catch (e) {}

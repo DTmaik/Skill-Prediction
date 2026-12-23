@@ -212,13 +212,25 @@ function setup(api) {
 		api.sendChat(`Rapid Fire: <font color="#FFD700">${v} ms</font> between hits at attack speed 1.0 (${Math.round(v / aspd)} ms at your speed ${aspd.toFixed(2)})${note}`);
 	}
 	let rfHeld = null, rfTimer = null;
+	// rule rapidFireGaps { first, hits }: first = ms from hit 1 to hit 2 (attack speed 1.0, + RF_GAP_MARGIN). hits 7: hit 7 (4x damage)
+	// comes like the ones before it, else it is never sent
+	const RF_GAPS = api.rule('rapidFireGaps', null);
+	const RF_LAST = RF_GAPS && RF_GAPS.hits === 7 ? 6 : 5;
+	const rfGapOf = (sub) => (RF_GAPS && sub === 1 ? RF_GAPS.first : rfGapSetting());
+	// timers only fire every ~15 ms on Windows, a wait of 3 ms would take 15: the last stretch polls instead (like Point Blank)
+	const POLL_MS = 20;
+	// the previous hit should have started by now and a copy is on its way: wait for it, else this hit gets refused too
+	const HIT_LATE = 12, HIT_LATE_MAX = 150;
+	const lateAfter = (prevAt, rtt) => { const late = Date.now() - prevAt - rtt; return late > HIT_LATE && late < HIT_LATE_MAX; };
+	const waitExact = (ms, fire) => (ms > POLL_MS ? api.setTimeout(fire, ms - POLL_MS + 4) : (setImmediate(fire), null));
 	// earliest time the server takes the next Rapid Fire hit (RF_HIT_GAP after the previous one)
 	function rfEarliest(sid) {
 		const prev = rfLast;
 		if (!prev || !at(prev.sid, 8, subOf(sid) - 1)) return 0;
-		const gap = rfGapSetting() / (api.aspd() > 0 ? api.aspd() : 1) + RF_GAP_MARGIN;
+		const gap = rfGapOf(subOf(sid)) / (api.aspd() > 0 ? api.aspd() : 1) + RF_GAP_MARGIN;
 		const ack = api.serverSkillAckAt(prev.sid);
 		if (ack >= prev.at) return ack - api.estimateRtt() + gap;
+		if (RF_GAPS) return lateAfter(prev.at, api.estimateRtt()) ? Math.max(prev.at + gap, Date.now() + 5) : prev.at + gap;
 
 		return Date.now() < prev.at + gap + api.estimateRtt() + 120 ? Math.max(prev.at + gap, Date.now() + 10) : 0;
 	}
@@ -228,57 +240,58 @@ function setup(api) {
 	function holdRf(info, event, when) {
 		clearRfHold();
 		const held = rfHeld = { name: info.name, version: info.version, event: api.copyEvent(event), sid: info.sid };
+		const wait = (ms) => { rfTimer = RF_GAPS ? waitExact(ms, fire) : api.setTimeout(fire, Math.max(1, ms)); };
 		const fire = () => {
 			if (rfHeld !== held || !api.predicting()) return;
+			const a = running();
+			if (at(held.sid, 8, 6) && !(a && at(a.skillId, 8, 5))) { rfHeld = null; return; } // Rapid Fire was cancelled during the wait
 			const t = rfEarliest(held.sid);
-			if (Date.now() < t) { rfTimer = api.setTimeout(fire, Math.max(1, t - Date.now())); return; }
+			if (Date.now() < t) { wait(t - Date.now()); return; }
 			rfHeld = null;
 			api.recordPacket('MOD->S', 'Rapid Fire hit sent (held for the server)', { skill: api.skillLabel(held.sid) });
 			api.startSkill(held.name, held.version, held.event);
 		};
-		rfTimer = api.setTimeout(fire, Math.max(1, when - Date.now()));
+		wait(when - Date.now());
 		api.recordPacket('MOD', 'Rapid Fire hit held (server not ready for it yet)', { skill: api.skillLabel(info.sid), ms: Math.round(when - Date.now()) });
 	}
 
-	// 115 client: the server takes a Final Salvo hit only some time after the previous one
-	// (attack speed 1.0, at its arrival): hit 1 -> 2 from ~234 (accepted 234-255), later hits from ~165 (refused 156 / 163, accepted
-	// 167), the first hit after a Radiant / Penetrating Arrow release from ~186 (refused 185 / 187, accepted 184 / 188). SP showed every
-	// pressed hit at once: when spammed it ran up to 80 ms ahead and the next skills were refused first. Now held like Rapid Fire.
-	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
-	const SALVO_FIRST_GAP = 228, SALVO_HIT_GAP = 162, RELEASE_SALVO_GAP = 186; // + RF_GAP_MARGIN (8 ms)
+	// rule salvoGaps: the server takes a Final Salvo hit only some time after the previous one, so the hits are held like in Rapid Fire
+	const SALVO_GAPS = api.rule('salvoGaps', null); // { first, hit, release } + RF_GAP_MARGIN (8 ms)
 	let salvoPred = null, salvoHeld = null, salvoTimer = null;
 	function salvoEarliest(sid) {
-		if (!P115) return 0;
+		if (!SALVO_GAPS) return 0;
 		const sub = subOf(sid);
 		let prevSid, prevAt, gapNorm, speed = api.aspd() > 0 ? api.aspd() : 1;
 		if (sub >= 1) {
 			if (!salvoPred || !at(salvoPred.sid, 22, sub - 1)) return 0;
 			prevSid = salvoPred.sid; prevAt = salvoPred.at;
-			gapNorm = sub === 1 ? SALVO_FIRST_GAP : SALVO_HIT_GAP;
+			gapNorm = sub === 1 ? SALVO_GAPS.first : SALVO_GAPS.hit;
 		} else {
 			const a = running();
 			if (!a || !(at(a.skillId, 3) || at(a.skillId, 4)) || subOf(a.skillId) < 10) return 0;
-			prevSid = a.skillId; prevAt = a.startedAt; gapNorm = RELEASE_SALVO_GAP;
+			prevSid = a.skillId; prevAt = a.startedAt; gapNorm = SALVO_GAPS.release;
 			if (a.speed > 0) speed = a.speed;
 		}
 		const gap = gapNorm / speed + RF_GAP_MARGIN;
-		const ack = api.serverSkillAckAt(prevSid);
-		if (ack >= prevAt) return ack - api.estimateRtt() + gap;
+		const ack = api.serverSkillAckAt(prevSid), rtt = api.estimateRtt();
+		if (ack >= prevAt) return ack - rtt + gap;
+		if (sub >= 1 && lateAfter(prevAt, rtt)) return Math.max(prevAt + gap, Date.now() + 5);
 		return prevAt + gap; // server stage not here yet: from our own start
 	}
 	function clearSalvoHold() { api.clearTimeout(salvoTimer); salvoHeld = null; }
 	function holdSalvo(info, event, when) {
 		clearSalvoHold();
 		const held = salvoHeld = { name: info.name, version: info.version, event: api.copyEvent(event), sid: info.sid };
+		const wait = (t) => { salvoTimer = waitExact(t - Date.now(), fire); };
 		const fire = () => {
 			if (salvoHeld !== held || !api.predicting()) return;
 			const t = salvoEarliest(held.sid);
-			if (Date.now() < t) { salvoTimer = api.setTimeout(fire, Math.max(1, t - Date.now())); return; }
+			if (Date.now() < t) { wait(t); return; }
 			salvoHeld = null;
 			api.recordPacket('MOD->S', 'Final Salvo hit sent (held for the server)', { skill: api.skillLabel(held.sid) });
 			api.startSkill(held.name, held.version, held.event);
 		};
-		salvoTimer = api.setTimeout(fire, Math.max(1, when - Date.now()));
+		wait(when);
 		api.recordPacket('MOD', 'Final Salvo hit held (server not ready for it yet)', { skill: api.skillLabel(info.sid), ms: Math.round(when - Date.now()) });
 	}
 
@@ -326,7 +339,7 @@ function setup(api) {
 		if (runningIs(2, 0)) api.finishPrevious(0, 1, api.realLoc() || undefined);
 	});
 
-	api.tryHook('S_CREST_MESSAGE', 2, (event) => {
+	api.tryHook('S_CREST_MESSAGE', 2, { order: -1000 }, (event) => { // before reset popup mods that block it
 		if (!api.predicting() || !api.config.RF_RESET_STOP) return;
 		const sid = Number(getSkillId(event.skill));
 		if (groupOf(sid) !== 8) return;
@@ -335,9 +348,10 @@ function setup(api) {
 		const a = running();
 		if (a && at(a.skillId, 8)) {
 			const spd = a.speed || aspd;
-			const last = (api.skills.rapidFire.durations || [])[5] || 805;
+			const last = (api.skills.rapidFire.durations || [])[RF_LAST] || (RF_LAST === 6 ? 1236 : 805);
 			const k = subOf(a.skillId);
-			ms = k >= 5 ? Math.max(0, (a.endAt || Date.now()) - Date.now()) : (5 - k) * (rfGapSetting() / spd + RF_GAP_MARGIN) + last / spd;
+			if (k >= RF_LAST) ms = Math.max(0, (a.endAt || Date.now()) - Date.now());
+			else { ms = last / spd; for (let s = k + 1; s <= RF_LAST; s++) ms += rfGapOf(s) / spd + RF_GAP_MARGIN; }
 		}
 		const cooldown = Math.round(20 + ms);
 		api.dispatch.toClient('S_START_COOLTIME_SKILL', 3, { skill: baseOf(sid), cooldown });
@@ -391,7 +405,10 @@ function setup(api) {
 				const when = salvoEarliest(sid);
 				if (Date.now() < when) { holdSalvo(info, event, when); return 'drop'; }
 			}
-			if (at(sid, 8, 6)) return 'drop';
+			if (at(sid, 8, 6)) {
+				if (RF_LAST < 6) return 'drop';
+				if (!rfLast || !at(rfLast.sid, 8, 5)) return 'pass';
+			}
 			if (g === 8 && subOf(sid) >= 1) {
 				const when = rfEarliest(sid);
 				if (Date.now() < when) { holdRf(info, event, when); return 'drop'; }
@@ -418,7 +435,11 @@ function setup(api) {
 		},
 
 		serverStage(event, sid) {
-			if (groupOf(sid) === 22 && event.stage === 0) lastSalvo = { sub: subOf(sid), at: Date.now() };
+			if (groupOf(sid) === 22 && event.stage === 0) {
+				// the late start of the previous hit does not undo the hit we already show
+				const a = running();
+				if (!(a && at(a.skillId, 22) && subOf(a.skillId) > subOf(sid))) lastSalvo = { sub: subOf(sid), at: Date.now() };
+			}
 			return undefined;
 		},
 		learnTarget(id) {
@@ -499,13 +520,13 @@ module.exports = {
 	],
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
-		SPOOF_GRANT_DESCRIPTION: 'When you let go of Radiant / Penetrating Arrow, the shot starts right away instead of waiting for the server to allow it (one ping). May desync with high jitter (!archer grant)',
+		SPOOF_GRANT_DESCRIPTION: 'Radiant / Penetrating Arrow fires as soon as you let go, without waiting a ping for the server. Can desync if your ping jumps around (!archer grant)',
 		DISABLE_CHARGE: false,
-		DISABLE_CHARGE_DESCRIPTION: 'Disables the charge display of Radiant / Penetrating Arrow (for unstable connections) (!archer charge)',
+		DISABLE_CHARGE_DESCRIPTION: 'Turns off the charge display of Radiant / Penetrating Arrow, for unstable connections (!archer charge)',
 		RF_RESET_STOP: false,
-		RF_RESET_STOP_DESCRIPTION: 'When Rapid Fire resets while you hold the key, a short cooldown is shown until the running Rapid Fire is over, so it does not start again by itself (!archer rfstop)',
+		RF_RESET_STOP_DESCRIPTION: 'If Rapid Fire resets while you hold the key, you see a short cooldown until the running one is over. That way it does not start again by itself (!archer rfstop)',
 		RF_HIT_GAP: RF_GAP_DEFAULT,
-		RF_HIT_GAP_DESCRIPTION: `Time between two Rapid Fire hits in ms at attack speed 1.0 (${RF_GAP_MIN}-${RF_GAP_MAX}). Lower = faster. The server takes the next hit after about 165 ms; below ${RF_GAP_SAFE} some hits may be refused. Change in game with !archer rf <ms>, !archer rf + / -`
+		RF_HIT_GAP_DESCRIPTION: `ms between two Rapid Fire hits at attack speed 1.0 (${RF_GAP_MIN}-${RF_GAP_MAX}), lower = faster. The server needs about 165 ms, below ${RF_GAP_SAFE} it may refuse some hits. In game: !archer rf <ms>, !archer rf + / -`
 	},
 	COMMANDS: {
 		grant: { key: 'SPOOF_GRANT', label: 'No ping delay on charged shots' },

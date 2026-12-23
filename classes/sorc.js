@@ -154,19 +154,26 @@ function setup(api) {
 		const g = groupOf(getSkillId(event.skill));
 		if (lateCd[g] && event.cooldown > 0) delete lateCd[g];
 	});
-	api.tryHook('S_CREST_MESSAGE', 2, (event) => {
+	// order -1000: reset popup mods (skill-resets) block the message for hooks behind theirs
+	api.tryHook('S_CREST_MESSAGE', 2, { order: -1000 }, (event) => {
 		if (event.type === 6) delete lateCd[groupOf(Number(getSkillId(event.skill)))];
 	});
 
 	let held = null, heldTimer = null;
 	const isIframe = (sid) => api.matchesAny(sid, IFRAMES);
 	const isRelease = (sid) => (at(sid, 4) || at(sid, 19)) && subOf(sid) >= 10;
+	// Fireblast: from this point (ms at attack speed 1.0) on the next skill waits for its end, 0 = never
+	const FIREBLAST_HOLD_FROM = api.rule('fireblastHoldFrom', 0);
+	// ms the next skill waits after the end of a cast, 0 = the longer waits above. Releases and Flaming Barrage always keep those
+	const CAST_END_WAIT = api.rule('castEndWait', 0);
 	function holdsOthers(a) {
 		if (!a || a.isCharge || a.isHold || !a.endAt) return false;
+		if (at(a.skillId, 6)) return FIREBLAST_HOLD_FROM > 0 && (Date.now() - a.startedAt) * (a.speed || 1) >= FIREBLAST_HOLD_FROM;
 
 		return HOLD_GROUPS.includes(groupOf(a.skillId)) && !at(a.skillId, 28, 50);
 	}
 	function freeAt(a) {
+		if (CAST_END_WAIT > 0 && !isRelease(a.skillId) && !at(a.skillId, 20, 10)) return a.endAt + CAST_END_WAIT;
 		const aspd = api.aspd() > 0 ? api.aspd() : 1;
 		let extra = HOLD_BASE_MS + ((api.hasAbnormal(ABN_CELERITY) || aspd > 1.5) ? HOLD_CELERITY_MS : 0);
 		if (isRelease(a.skillId)) extra += HOLD_RELEASE_MS;
@@ -321,9 +328,9 @@ module.exports = {
 	],
 	EXTRA_CONFIG: {
 		SPOOF_GRANT: true,
-		SPOOF_GRANT_DESCRIPTION: 'When you let go of Arcane Pulse / Mana Siphon, the release starts right away instead of waiting for the server to allow it (one ping). May desync with high jitter (!sorc grant)',
+		SPOOF_GRANT_DESCRIPTION: 'Arcane Pulse / Mana Siphon release as soon as you let go, without waiting a ping for the server. Can desync if your ping jumps around (!sorc grant)',
 		DISABLE_CHARGE: false,
-		DISABLE_CHARGE_DESCRIPTION: 'Disables the charge display of Arcane Pulse and Mana Siphon (for unstable connections) (!sorc charge)'
+		DISABLE_CHARGE_DESCRIPTION: 'Turns off the charge display of Arcane Pulse and Mana Siphon, for unstable connections (!sorc charge)'
 	},
 	COMMANDS: {
 		grant: { key: 'SPOOF_GRANT', label: 'No ping delay on charge release' },

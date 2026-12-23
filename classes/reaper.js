@@ -47,9 +47,8 @@ const FAMILIES = {
 
 	11: { key: 'shadowLash', mode: 'custom', subs: [0], serverSubs: [1, 2, 3], selfLock: 0, retry: false },
 
-	// pressed while the server still plays Cable Step it answers with the chain version (sub 30), after its end with the normal one;
-	// a few ms decide, so we always show the normal one and take the chain answer as ours (same length, same speed). A Cable Step
-	// hit raises the attack speed itself (stat update with the buff), so no extra bonus here
+	// pressed around the end of Cable Step the server picks the chain (sub 30) or the plain skill: we always show the plain one and
+	// take both answers as ours. The attack speed from a Cable Step hit comes with the stat update, so no bonus here
 	12: { key: 'shadowBurst', keys: { 1: 'shadowBurst2' }, mode: 'simple', subs: [0], serverSubs: [1, 30], selfLock: 500 },
 	13: { key: 'soulReversal', mode: 'simple' },
 	14: { key: 'retaliate', mode: 'passthrough' },
@@ -100,9 +99,10 @@ const ABN_CABLE_SPEED = 29090;
 const SHEAR_GLYPH_MS = 5000;
 const ESCAPE_GRIM_MS = 8000;
 const STEP_SECOND_MS = 4000;
-const COMBO_WINDOW_MS = 1800;
+// Spiral Barrage: the server goes on with the next hit as long as the buff of hit 1-4 lasts (it starts ~20-40 ms after the hit)
+const COMBO_WINDOW_MS = [2000, 2000, 1800, 2000, 0], COMBO_BUFF_DELAY = 20;
 const LASH_RESET_MS = 2000;
-// Grim Strike hit 2 on the server (ms at speed 1.0 after its start): chain ~855 (831-875), plain ~1495
+// Grim Strike hit 2 on the server (ms at attack speed 1.0 after its start): chain ~855, plain ~1495
 const GRIM_HIT2 = { chain: 880, plain: 1510 };
 const REPEAT_GAP = 50, REPEAT_MAX = 8;
 const LASH_STEPS = [0, 1, 2, 3];
@@ -163,10 +163,10 @@ function setup(api) {
 		if (a && !a.finished) return groupOf(a.skillId);
 		const sv = api.serverActive();
 		if (!a || !sv || groupOf(sv.id) !== groupOf(a.skillId) || !a.speed) return -1;
-		return Date.now() < sv.at + a.normDuration / a.speed - api.estimateRtt() - 50 ? groupOf(sv.id) : -1;
+		return Date.now() < sv.start + a.normDuration / a.speed - api.estimateRtt() - 50 ? groupOf(sv.id) : -1;
 	}
 
-	let comboStep = 0, comboReset = null;
+	let comboStep = 0, comboReset = null, lastCombo = null;
 	let lashStep = 0, lashReset = null, lashHeld = null, lashHeldTimer = null, lashDoneUntil = 0;
 	let lashWindowAt = 0, lashFakeTimer = null;
 	let stepSecondUntil = 0;
@@ -199,20 +199,30 @@ function setup(api) {
 		api.applyLocks(api.familyDef(sid), sid, b);
 
 		if (step < 4) showFake(COMBO_ABN[step]);
-		comboStep = (step + 1) % 5;
-		api.clearTimeout(comboReset);
-
-		comboReset = api.setTimeout(() => { comboStep = 0; }, Math.max(b.endAt, b.startedAt + COMBO_WINDOW_MS) - Date.now());
+		lastCombo = { step, at: b.startedAt, endAt: b.endAt };
+		comboUntil(b.startedAt + COMBO_WINDOW_MS[step] + COMBO_BUFF_DELAY);
 		return 'done';
 	}
+	function comboUntil(until) {
+		comboStep = (lastCombo.step + 1) % 5;
+		api.clearTimeout(comboReset);
+		comboReset = api.setTimeout(clearCombo, Math.max(lastCombo.endAt, until) - Date.now());
+	}
+	function clearCombo() { comboStep = 0; lastCombo = null; api.clearTimeout(comboReset); }
+	// the buff of the server names the hit it really plays: the next one follows that, and the time left is known exactly
+	function comboBuff(step, duration) {
+		const rtt = api.estimateRtt();
+		if (!lastCombo || Date.now() - lastCombo.at < rtt - 20) return; // still the one of the hit before
+		if (step !== lastCombo.step) {
+			api.recordPacket('MOD', 'Spiral Barrage: the server plays another hit, the next one follows it', { shown: lastCombo.step + 1, server: step + 1 });
+			lastCombo.step = step;
+		}
+		if (duration > 0) comboUntil(Date.now() + duration - rtt);
+	}
 
-	// the server takes the next skill only once Shadow Step (40) / Shrouded Escape (18) are over, on both clients
-	// (Shrouded Escape refused during Shadow Step 2 at 617 of 704, Pendulum refused 3 ms before the Shrouded Escape end, Shadow Burst
-	// pressed at the end of a fast Shadow Step dropped without an answer). SP is a ping ahead, so a skill pressed right after our
-	// animation reached the server too early: refused without a message, shown twice or as a ghost. Such a skill is now held (not
-	// shown yet) until it reaches the server after the end, also when our evade already ended but the server's still runs.
-	// A later press replaces the held one.
-	const EVADE_END_MARGIN = 20; // Shadow Step 2 runs 704 on the server, our data 685
+	// the server takes the next skill only when Shadow Step (40) / Shrouded Escape (18) are over: a skill pressed right after our animation
+	// is held until then, a later press replaces it
+	const EVADE_END_MARGIN = 20; // Shadow Step 2 is a bit longer on the server
 	let evadeHeld = null, evadeTimer = null, evadeSending = false;
 	function evadeEndWait(sid) {
 		const a = api.action();
@@ -278,16 +288,14 @@ function setup(api) {
 		const a = cableAction;
 		if (!a || a.finished || api.action() !== a || event.success === false) return;
 		a.dest = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
-		// the hit reaches us a ping after our animation started: our end would cut the pull short and snap you to the target.
-		// The server end ends it now (with its position); ours only if that one does not come.
+		// the hit reaches us a ping after our animation started, our end would cut the pull short: the server end ends it (with its
+		// position), ours only if that one does not come
 		api.scheduleActionEnd(a, (a.endAt - a.startedAt) + api.estimateRtt() + CABLE_END_SPARE);
 	});
 
 	let lastLash = null;
-	// a skill that interrupts the server's running one can reach the server a few ms before it may (Death Spiral 3 ms before the
-	// Shadow Burst hit 2 cancel point, Soul Reversal just before the end of Sundering Strike): ignored without any answer, our
-	// animation ran for nothing and the next skills followed it. Sent again every 50 ms while the server still plays that skill,
-	// once more when it ended, until the server starts it.
+	// a skill that interrupts the running one can reach the server a few ms too early and is ignored: sent again every 50 ms until the
+	// server starts it, and once more when the running one ended
 	let interruptRepeat = null;
 	function clearInterruptRepeat() { if (interruptRepeat) api.clearTimeout(interruptRepeat.timer); interruptRepeat = null; }
 	function armInterruptRepeat(sid, a) {
@@ -351,7 +359,7 @@ function setup(api) {
 	}
 
 	function resetCounters(except) {
-		if (except !== 1) { comboStep = 0; api.clearTimeout(comboReset); }
+		if (except !== 1) clearCombo();
 		if (except !== 11) { lashStep = 0; api.clearTimeout(lashReset); clearLashHold(); api.clearTimeout(lashFakeTimer); }
 	}
 
@@ -363,6 +371,7 @@ function setup(api) {
 		if (id === ABN_ESCAPE_GRIM) escapeUntil = Date.now() + ESCAPE_GRIM_MS;
 		if (id === ABN_CABLE_SPEED) cablePending = false;
 		if (id > 89020200 && id < 89020211) burstSpeed = (id - 89020201) * 0.05 + 1.2;
+		if (api.predicting() && COMBO_ABN.includes(id)) comboBuff(COMBO_ABN.indexOf(id), Number(event.duration));
 		if (api.predicting() && FAKE_ABN.includes(id)) return false;
 	});
 	api.hook('S_ABNORMALITY_END', 1, { order: -10 }, (event) => {
@@ -435,7 +444,7 @@ function setup(api) {
 
 			if (api.cooldownLeft(sid) > 50) return undefined;
 
-			if (g !== 1) { comboStep = 0; api.clearTimeout(comboReset); }
+			if (g !== 1) clearCombo();
 			if (g !== 11) { lashStep = 0; api.clearTimeout(lashReset); clearLashHold(); api.clearTimeout(lashFakeTimer); }
 
 			if (g === 1 && (subOf(sid) === 0 || subOf(sid) === 1)) return predictCombo(event, info, a);
@@ -556,14 +565,14 @@ module.exports = {
 		{ key: 'shadowStep', prop: 'distance', old: [175], value: 178 },
 		{ key: 'shadowLash', prop: 'durations', old: [[2150, 1250, 1250, 1250], [2135, 1240, 1240, 1240], [2135, 1240, 1240, 1235]], value: [2135, 1240, 1240, 1218] },
 		{ key: 'spiralBarrage', prop: 'durations', old: [[990, 990, 1200, 880, 1400, 1905]], value: [990, 980, 1200, 855, 1400, 1900] },
-		// the server plays Retribution 1571 ms (fixed speed); 526 came from the old script and ended it far too early
+		// the server plays Retribution 1571 ms (fixed speed)
 		{ key: 'retribution', prop: 'duration', old: [526], value: 1571 },
-		// Smite started walking: the server ends 168 units ahead on free ground (standing it does not move at all)
+		// Smite started walking moves you 168 units, standing it does not move you at all
 		{ key: 'smite', prop: 'distance', old: [100], value: 168 }
 	],
 	EXTRA_CONFIG: {
 		SLOW_GRIM: false,
-		SLOW_GRIM_DESCRIPTION: 'Drops a second Grim Strike pressed before hit 2 of Grim Strike, so hit 2 is not cancelled by accident (!reaper slowgrim)'
+		SLOW_GRIM_DESCRIPTION: 'Ignores a second Grim Strike pressed before hit 2, so you do not cancel hit 2 by accident (!reaper slowgrim)'
 	},
 	COMMANDS: {
 		slowgrim: { key: 'SLOW_GRIM', label: 'Slow Grim Strike (no accidental 2nd-hit cancel)' }

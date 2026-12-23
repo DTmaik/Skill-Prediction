@@ -33,7 +33,6 @@ const DEFAULT_SKILLS = {
 
 const RETRY = [35, 75];
 const NO_CHAIN = [{ from: [], sub: 30 }];
-const BACKSTEP_FIXED = 652;
 
 const FAMILIES = {
 	1: { key: 'combo', mode: 'combo', subs: [0, 1, 2], selfLock: 0, retry: false },
@@ -89,20 +88,22 @@ const CHAIN_GROUPS = [3, 13, 25];
 
 const CHARGE_END_FALLBACK = 500;
 const HOLD_ARRIVE_AFTER = 20;
+// skill ends vary by up to ~50 ms on the server: the next skill is asked for at the earliest end, copies follow until this long after the
+// latest one
+const END_SPREAD = 45;
+const END_COPY_GAP = 15;
+const COPY_MAX = 3;
 // server delays shorter than this are not worth holding a request back
 const LAG_HOLD_MIN = 15;
-// a manual block waits at most this long for a learned block point
-const BLOCK_WAIT_MAX = 200;
+// a block waits at most this long for its learned point
+const BLOCK_WAIT_MAX = 300;
+const HELD_BLOCK_COPIES = [35, 70, 105];
 // Shield Bash has finished its forward move after this much time (attack speed 1.0)
 const SB_MOVE_DONE = 450;
-// chain requests wait this much longer than the server delay, else they arrive too early and are ignored
-const CHAIN_HOLD_MARGIN = 20;
-// the server takes Spring Attack out of Shield Counter only
-// late in the counter - ignored without an answer at 682 (attack speed 1.0, after its own counter start), chained at 947 / 1032 /
-// 1312 / 1312, the counter runs 1425. The client asks from ~650: the server ran the counter in full, started plain Spring Attack
-// 642 ms after ours and every skill after it had to wait ~650-800 ms. The request is now held until the server takes it.
-// Before, it was shown at the key press and only the request held, its hits came 110-170 ms later than usual for the
-// animation. Now the counter keeps playing and Spring Attack is shown and sent together when the server takes it.
+// a chain request a few ms too early is ignored, so one copy follows this much later
+const CHAIN_COPY_AFTER = 20;
+// the server takes Spring Attack out of Shield Counter only late in the counter. Until then the counter keeps playing, then Spring Attack
+// is shown and sent together
 const SPRING_AFTER_COUNTER_FROM = 950;
 const ABN_BARRAGE_SPEED = 201550;
 const BARRAGE_BUFF_SPEED = 1.2;
@@ -171,7 +172,7 @@ function setup(api) {
 	const cfg = () => api.config;
 
 	let comboStep = 0, comboReset = null;
-	let blockBase = 20200;
+	let blockBase = api.rule('blockId', 20200); // until the skill list or your first block
 	let defended = false;
 	let leashUntil = 0;
 	let stamina = 99999;
@@ -182,16 +183,16 @@ function setup(api) {
 
 	const blockFrom = {};
 
-	// 115 client: the server refused the block in a chained Wallop (25:30) arriving at ~1185 and took it at 1193 / 1200
-	// (attack speed 1.0). One refusal ended Wallop only on our side and shifted the next skills (ghost block / Shield Barrage hit 2).
-	const P115 = Boolean(api.dispatch && api.dispatch.isP115);
-	// servers with timings of their own
-	const ALT_TIMING = (() => { try { const p = Number((api.dispatch.dispatch || api.dispatch).protocolVersion); return p >= 289000 && p < 300000; } catch (e) { return false; } })();
-	const WALLOP_CHAIN_BLOCK_POINT = 1205;
+	// { '<group>:<sub>': ms } earliest block the server takes in that skill (attack speed 1.0)
+	const BLOCK_FROM = api.rule('blockFrom', {});
+	// servers with rules of their own (clients/*.js)
+	// Combo Attack / Shield Barrage -> Onslaught only exists on later patches. On the others Onslaught is shown and sent after them
+	const ONSLAUGHT_WAITS_FOR = api.laterPatch ? [] : [1, 18].filter(g => !api.chainFrom(3, ONSLAUGHT_CHAIN_FROM).includes(g));
+	const NO_LOCKDOWN_CHAIN = api.rule('noLockdownChain', false);
+	const BACKSTEP_FIXED = api.rule('backstepFixed', 0);
 	const blockSeed = (id) => {
 		if (groupOf(id) === 18 && subOf(id) === 0) return 400;
-		if (P115 && groupOf(id) === 25 && subOf(id) === 30) return WALLOP_CHAIN_BLOCK_POINT;
-		return 0;
+		return BLOCK_FROM[`${groupOf(id)}:${subOf(id)}`] || 0;
 	};
 	const blockPoint = (id) => blockFrom[id] || blockSeed(id);
 	let lastBlockPress = null;
@@ -200,8 +201,7 @@ function setup(api) {
 	let pressHeld = null;
 	let lastHeldSent = null;
 	const onsRefs = new Map();
-	// forward movement during each Onslaught stage (index k = during stage k-1, 6 = last stage);
-	// without the mod, lvl 60 and lvl 70, normal and chain: 100 in every stage from stage 1 on, ~35 in the last
+	// forward movement during each Onslaught stage (index k = during stage k-1, 6 = last stage)
 	const ONS_REF = [0, 0, 100, 100, 100, 100, 35];
 	const onsRefOf = (id) => { if (!onsRefs.has(id)) onsRefs.set(id, ONS_REF.slice()); return onsRefs.get(id); };
 	const moveRef = { '1:0': 74, '5:0': 44, '5:30': 44, '10:0': 43, '10:30': 43, '13:30': 86, '21:0': 122, '21:30': 122, '25:0': 100, '25:30': 100, '18:0c': 98 };
@@ -212,7 +212,7 @@ function setup(api) {
 	const along = (loc, w, d) => ({ x: loc.x + Math.cos(w) * d, y: loc.y + Math.sin(w) * d, z: loc.z });
 	const moveKey = (sid) => `${groupOf(sid)}:${subOf(sid)}`;
 	const clamp01 = (x) => Math.max(0, Math.min(1, x));
-	// ranks move a bit differently (Lockdown Blow 103 vs 122 ...): clearly free = 1, clearly blocked = 0
+	// ranks move a bit differently: clearly free = 1, clearly blocked = 0
 	const snapFree = (x) => (x >= 0.6 ? 1 : (x <= 0.25 ? 0 : clamp01(x)));
 	function noteFree(ratio, from) {
 		freeRatio = snapFree(ratio);
@@ -243,7 +243,7 @@ function setup(api) {
 		return along(base.loc, pred.w, d);
 	}
 	const serverStarts = new Map();
-	let pendingSpring = null; // Spring Attack pressed early in our Shield Counter, shown + sent when the server takes it
+	let pendingSpring = null; // Spring Attack / Onslaught (g) pressed too early in our skill before, shown + sent when the server takes it
 	let sendingSpring = false;
 	const rttSamples = [];
 
@@ -252,6 +252,8 @@ function setup(api) {
 		const sorted = rttSamples.slice().sort((x, y) => x - y);
 		return sorted[Math.floor(sorted.length / 2)];
 	}
+	// a request that must not arrive too early: rttTyp also counts skills the server itself started a bit late
+	const rttLow = () => { const typ = rttTyp(); return Math.max(Math.min(typ, api.estimateRtt()), typ - 20); };
 	const serverDur = {};
 	const mismatch = new Set();
 	const knownSkills = new Set();
@@ -294,7 +296,10 @@ function setup(api) {
 		return sv && api.clientAction() === sv.actionId ? sv.id : 0;
 	}
 
-	const serverLength = (sid, ours) => Math.max(ours, ...(serverDur[sid] || []));
+	const serverLength = (sid, ours, earliest) => {
+		const seen = serverDur[sid] || [];
+		return earliest && seen.length ? Math.min(...seen) : Math.max(ours, ...seen);
+	};
 
 	function dataLength(sid) {
 		const fam = api.familyDef(sid);
@@ -307,23 +312,30 @@ function setup(api) {
 	}
 
 	const svStart = (sv) => { const st = serverStarts.get(sv.actionId); return st ? st.at : sv.at; };
-	// how long the server still plays its current skill
-	function serverBusyLeft() {
+	// how long the server still plays its current skill (earliest: at least that long)
+	function serverBusyLeft(earliest) {
 		const a = api.action();
 
-		if (a && a.finished && !a.isHold && a.heldSentAt && api.serverAckAt(groupOf(a.skillId)) < a.heldSentAt && a.speed) {
-			return a.heldSentAt + serverLength(a.skillId, a.normDuration) / a.speed - Date.now();
+		// no answer for much longer than the ping: the server never started it
+		if (a && a.finished && !a.isHold && a.heldSentAt && api.serverAckAt(groupOf(a.skillId)) < a.heldSentAt && a.speed && Date.now() - a.heldSentAt < api.estimateRtt() + 150) {
+			return a.heldSentAt + serverLength(a.skillId, a.normDuration, earliest) / a.speed - Date.now();
 		}
 		const sv = api.serverActive();
 		if (!sv || groupOf(sv.id) === 2) return -Infinity;
 
 		if (a && a.isHold && a.requestedAt >= svStart(sv) && Date.now() - a.requestedAt < api.estimateRtt() + 50 && blockRefusedAt < a.requestedAt) return -Infinity;
+		// a block that waited for the point the server takes it ends the skill too: the next one only waits for the block
+		const bp = lastBlockPress;
+		if (bp && bp.held && bp.sv && bp.sv.id === sv.id && bp.sv.at === svStart(sv) && blockRefusedAt < bp.at) {
+			const at = pressHeld && !pressHeld.sentAt ? pressHeld.plannedAt : bp.sentAt;
+			if (Date.now() - at < api.estimateRtt() + 50 && (at - bp.sv.at + rttTyp()) * bp.sv.speed >= blockPoint(sv.id) - 5) return -Infinity;
+		}
 		const st = serverStarts.get(sv.actionId);
 		let len, speed;
 		if (a && a.finished && !a.isHold && groupOf(a.skillId) === groupOf(sv.id) && a.speed) { len = a.normDuration; speed = a.speed; }
 		else { len = dataLength(sv.id); speed = st ? st.speed : api.aspd(); }
 		if (!(len > 0) || !speed) return -Infinity;
-		return svStart(sv) + serverLength(sv.id, len) / speed - api.estimateRtt() - Date.now();
+		return svStart(sv) + serverLength(sv.id, len, earliest) / speed - api.estimateRtt() - Date.now();
 	}
 	// Soaria
 	function sourceSkill() {
@@ -337,9 +349,9 @@ function setup(api) {
 	const chainFrom = (list) => { const s = sourceSkill(); return Boolean(s && api.matchesAny(plain(s), list)); };
 
 	const chainOk = (sid, list) => chainExists(baseOf(sid) + 30) && chainFrom(list);
-	// some servers: Spring Attack and Wallop are no chain of Lockdown Blow (it ignores them during it and plays it to its end)
-	const springFrom = () => (ALT_TIMING ? SPRING_CHAIN_FROM.filter(x => x !== 21) : SPRING_CHAIN_FROM);
-	const wallopFrom = () => (ALT_TIMING ? WALLOP_CHAIN_FROM.filter(x => x !== 21) : WALLOP_CHAIN_FROM);
+	// noLockdownChain: Spring Attack and Wallop are no chain of Lockdown Blow (it ignores them during it and plays it to its end)
+	const springFrom = () => (NO_LOCKDOWN_CHAIN ? SPRING_CHAIN_FROM.filter(x => x !== 21) : api.chainFrom(13, SPRING_CHAIN_FROM));
+	const wallopFrom = () => (NO_LOCKDOWN_CHAIN ? WALLOP_CHAIN_FROM.filter(x => x !== 21) : api.chainFrom(25, WALLOP_CHAIN_FROM));
 
 	// how far the server runs behind our animation (its start minus ours minus ping)
 	function serverLag(ours) {
@@ -368,27 +380,33 @@ function setup(api) {
 	function sendPendingSpring() {
 		const p = pendingSpring;
 		if (!p) return;
+		const a = p.g === 3 ? running() : null;
+		if (a && a === p.during && a.endAt > Date.now()) { // its end moved (the server started it late)
+			p.timer = api.setTimeout(sendPendingSpring, a.endAt - Date.now() + 1);
+			return;
+		}
 		pendingSpring = null;
 		api.clearTimeout(p.timer);
-		api.recordPacket('MOD->S', 'Held Spring Attack shown + sent (server takes it now)', { skill: api.skillLabel(getSkillId(p.event.skill)) });
+		api.recordPacket('MOD->S', 'Held skill shown + sent (server takes it now)', { skill: api.skillLabel(getSkillId(p.event.skill)) });
 		sendingSpring = true;
 		try { api.startSkill(p.name, p.version, p.event); } finally { sendingSpring = false; }
 	}
 	function dropPendingSpring(reason) {
 		if (!pendingSpring) return;
 		api.clearTimeout(pendingSpring.timer);
-		api.recordPacket('MOD', 'Held Spring Attack dropped', { reason });
+		api.recordPacket('MOD', 'Held skill dropped', { reason });
 		pendingSpring = null;
 	}
 
-	function holdRequest(info, event, delay, label, kind) {
+	// copies: { gap, until } in ms after the request (see sendCopies)
+	function holdRequest(info, event, delay, label, kind, copies) {
 		const prev = held.length ? held[held.length - 1].sendAt + 10 : 0;
 		const sendAt = Math.max(Date.now() + delay, prev);
-		const h = { kind, name: info.name, version: info.version, event: api.copyEvent(event), timer: null, sendAt, action: api.action() };
-		h.timer = api.setTimeout(() => sendHeld(h), Math.max(0, sendAt - Date.now()));
+		const h = { kind, name: info.name, version: info.version, event: api.copyEvent(event), sendAt, action: api.action(), copies };
 		held.push(h);
 		api.recordPacket('MOD', label, { skill: api.skillLabel(info.sid), delay: Math.round(delay) });
 		api.setLastSkill(info.sid, event);
+		api.exactTimeout(() => sendHeld(h), sendAt - Date.now());
 		return 'drop';
 	}
 	const blocking = () => Boolean(api.hold() && groupOf(api.hold().skillId) === 2);
@@ -405,7 +423,7 @@ function setup(api) {
 	function blockWaitFor(svInfo) {
 		if (!svInfo || !(blockPoint(svInfo.id) > 0)) return 0;
 
-		const arrive = (Date.now() - svInfo.at + rttTyp()) * svInfo.speed;
+		const arrive = (Date.now() - svInfo.at + rttLow()) * svInfo.speed;
 		return (blockPoint(svInfo.id) - arrive) / svInfo.speed;
 	}
 
@@ -444,6 +462,7 @@ function setup(api) {
 	function predictOnslaught(event, info, chain) {
 		const sid = info.sid;
 		const d = api.skills.onslaught;
+		if (d.stages.length === 1) return predictChained(event, info, 'onslaught', chain); // one piece on some clients
 		const list = chain ? d.chainStages : d.stages;
 		const stages = [];
 		let acc = 0;
@@ -488,7 +507,7 @@ function setup(api) {
 	function predictLeash(event, info, key) {
 		const sid = info.sid;
 		const d = api.skills[key];
-		const a = api.startAction(event, sid, { duration: d.stages[0] + d.stages[1], stages: [{ at: d.stages[0], stage: 1 }], prevEndType: 4, requestId: sid });
+		const a = api.startAction(event, sid, { duration: d.stages.reduce((x, y) => x + y, 0), stages: d.stages.length > 1 ? [{ at: d.stages[0], stage: 1 }] : [], prevEndType: 4, requestId: sid });
 		void a;
 		api.lock(sid, api.GLOBAL_LOCK_DELAY);
 		api.setLastSkill(sid, event);
@@ -504,8 +523,15 @@ function setup(api) {
 		const pressAt = p.sentAt || p.plannedAt;
 		return pressAt + Math.max(30, p.upAt - p.at);
 	}
+	// a block that waited for its point goes out with copies until the server blocks or you let go of the key
+	function sendHeldDown(p, since, copies) {
+		api.dispatch.toServer('C_PRESS_SKILL', 4, p.down);
+		if (copies) for (const ms of HELD_BLOCK_COPIES) api.setTimeout(() => {
+			if (pressHeld === p && p.sentAt && !p.upSent && serverBlockAt < since) api.sendRetry('C_PRESS_SKILL', 4, p.down);
+		}, ms);
+	}
 	function sendPressUp(p) {
-		if (!p || p.upSent || !p.up) return;
+		if (!p || p.upSent || !p.up || !p.sentAt) return;
 		p.upSent = true;
 		if (pressHeld === p) pressHeld = null;
 		api.dispatch.toServer('C_PRESS_SKILL', 4, p.up);
@@ -517,28 +543,40 @@ function setup(api) {
 		if (i < 0) return;
 		const up = pressUpSendAt(pressHeld);
 		if (up && up !== Infinity && Date.now() < up + 10) {
-			api.clearTimeout(h.timer);
-			h.timer = api.setTimeout(() => sendHeld(h), up + 10 - Date.now());
+			api.exactTimeout(() => sendHeld(h), up + 10 - Date.now());
 			api.recordPacket('MOD', 'Held skill waits for the held block release', { skill: api.skillLabel(getSkillId(h.event.skill)) });
 			return;
 		}
 
+		if (up && up !== Infinity) sendPressUp(pressHeld); // its own timer is late
 		for (const x of held.slice(0, i)) sendHeld(x);
 		held.splice(held.indexOf(h), 1);
-		api.clearTimeout(h.timer);
 		api.recordPacket('MOD->S', h.name + ' [held skill sent]', { skill: api.skillLabel(getSkillId(h.event.skill)) });
 		api.dispatch.toServer(h.name, h.version, h.event);
 		if (h.action) h.action.heldSentAt = Date.now();
 		lastHeldSent = { kind: h.kind, name: h.name, version: h.version, event: h.event, sid: getSkillId(h.event.skill), sentAt: Date.now(), action: h.action };
+		if (h.copies) sendCopies(h.copies);
+	}
+
+	// copies of the request just sent, every gap ms until the server surely takes it (it may have been a few ms too early)
+	function sendCopies({ gap, until }) {
+		const h = lastHeldSent, first = h.sentAt;
+		// which one the server takes is unknown: no ping sample
+		if (h.kind === 'busy' && h.action) h.action.rttSampled = true;
+		for (let i = 1; i <= COPY_MAX && i * gap <= until; i++) api.setTimeout(() => {
+			if (lastHeldSent !== h || !h.action || h.action.finished || api.action() !== h.action || api.serverAckAt(groupOf(h.sid)) >= first) return;
+			h.sentAt = Date.now();
+			api.sendRetry(h.name, h.version, h.event);
+		}, i * gap);
 	}
 
 	// a held or chain request that reached the server before its previous skill ended is lost: send it once more
 	function resendIfEarly(endAt, endType) {
 		const h = lastHeldSent;
-		if (!h || groupOf(h.sid) === 1) return;
-		if (h.kind === 'chain') {
+		if (!h || (groupOf(h.sid) === 1 && !(subOf(h.sid) > 0))) return;
+		if (h.kind === 'chain' || (h.kind === 'lag' && groupOf(h.sid) === 1)) {
 			if (endType !== 0 || !h.action || h.action.finished || api.action() !== h.action) return;
-		} else if (h.kind !== 'busy') return;
+		} else if (h.kind !== 'busy' || !h.action || h.action.finished || api.action() !== h.action) return;
 		if (endAt - h.sentAt <= api.estimateRtt() || endAt - h.sentAt > 1500) return;
 		if (api.serverAckAt(groupOf(h.sid)) >= h.sentAt) return;
 		lastHeldSent = null;
@@ -552,11 +590,11 @@ function setup(api) {
 	function canInterruptId(sid) {
 		const g = groupOf(sid);
 		if (canInterrupt(g)) return true;
-		if (g === 3) return chainOk(sid, ONSLAUGHT_CHAIN_FROM);
+		if (g === 3) return chainOk(sid, api.chainFrom(3, ONSLAUGHT_CHAIN_FROM));
 		if (g === 13) return chainOk(sid, springFrom());
-		if (g === 21) return chainOk(sid, LOCKDOWN_CHAIN_FROM);
-		if (g === 5) return chainOk(sid, BASH_CHAIN_FROM);
-		if (g === 10) return chainOk(sid, DEB_CHAIN_FROM);
+		if (g === 21) return chainOk(sid, api.chainFrom(21, LOCKDOWN_CHAIN_FROM));
+		if (g === 5) return chainOk(sid, api.chainFrom(5, BASH_CHAIN_FROM));
+		if (g === 10) return chainOk(sid, api.chainFrom(10, DEB_CHAIN_FROM));
 		if (g === 25) return chainOk(sid, wallopFrom());
 		return false;
 	}
@@ -632,37 +670,44 @@ function setup(api) {
 			blockFrom[bp.sv.id] = len > 0 ? Math.min(t + 60, len - 50) : t + 60;
 			api.recordPacket('MOD', 'LEARNED: block refused this early in the skill', { skill: api.skillLabel(bp.sv.id), from: t + 60 });
 		}
-		resendRefusedBlock(bp);
+		const again = resendRefusedBlock(bp);
+		if (again) return false;
 	});
 
-	// a refused block tap: the client already ended the skill, the server plays it to its end and every next skill waits behind it
-	// (e.g. a block in a chained Wallop refused, then ~3 s of held and lost skills) - the block is tapped once
-	// more at the learned point (only a held back press: a tap sent at once gets the core tap resend, a held key the core press retry)
+	// a refused block: the client already ended the skill, the server still plays it. The block is pressed once more at the learned point
+	// (only one that was held back, the others get the tap resend / press retry of the core)
 	function resendRefusedBlock(bp) {
-		if (!bp.held || bp.resent || !bp.ev || pressHeld || (api.hold() && groupOf(api.hold().skillId) === 2)) return;
+		const cur = pressHeld; // the key is still down, or its release still waits
+		if (!bp.held || bp.resent || !bp.ev || (cur && !cur.sentAt)) return false;
 		const sameSkill = () => { const sv = api.serverActive(); return Boolean(sv && sv.id === bp.sv.id && svStart(sv) === bp.sv.at); };
-		if (!sameSkill()) return;
+		if (!sameSkill()) return false;
 		bp.resent = true;
 		const wait = Math.min(Math.max(0, blockWaitFor(serverSkillInfo())), BLOCK_WAIT_MAX);
 		const now = Date.now();
-		const p = pressHeld = { down: Object.assign(api.copyEvent(bp.ev), { press: true }), up: Object.assign(api.copyEvent(bp.ev), { press: false }),
-			at: now, upAt: now + 30, sentAt: 0, plannedAt: now + wait };
+		const p = cur || { down: Object.assign(api.copyEvent(bp.ev), { press: true }), up: Object.assign(api.copyEvent(bp.ev), { press: false }), at: now, upAt: now + 30 };
+		pressHeld = p;
+		p.sentAt = 0; // the release waits for this press
+		p.plannedAt = now + wait;
 		api.setTimeout(() => {
 			if (pressHeld !== p) return;
-			if (lastBlockPress !== bp || serverBlockAt >= bp.at || !sameSkill()) { pressHeld = null; return; }
 			p.sentAt = Date.now();
+			if (lastBlockPress !== bp || serverBlockAt >= bp.at || !sameSkill()) {
+				if (!cur) pressHeld = null; else if (p.up) sendPressUp(p);
+				return;
+			}
 			lastBlockPress = { at: p.sentAt, sentAt: p.sentAt, sv: serverSkillInfo(), ev: bp.ev, held: true, resent: true };
-			api.recordPacket('MOD->S', 'C_PRESS_SKILL [refused block tapped again]', { skill: api.skillLabel(bp.sv.id), wait: Math.round(wait) });
-			api.dispatch.toServer('C_PRESS_SKILL', 4, p.down);
-			api.setTimeout(() => sendPressUp(p), 30);
+			api.recordPacket('MOD->S', 'C_PRESS_SKILL [refused block pressed again]', { skill: api.skillLabel(bp.sv.id), wait: Math.round(wait) });
+			sendHeldDown(p, bp.at, true);
+			if (p.up) api.setTimeout(() => sendPressUp(p), 30);
 		}, wait);
+		return true;
 	}
 
 	const cls = {
 		skillSpeed(sid) {
 			const g = groupOf(sid);
-			// some servers: Backstep always at speed 1.0 (attack speed does not count there)
-			if (ALT_TIMING && g === 26) return 1 / (api.aspd() || 1);
+			// backstepFixed: Backstep always at speed 1.0 (attack speed does not count there)
+			if (BACKSTEP_FIXED && g === 26) return 1 / (api.aspd() || 1);
 			if (g === 3) {
 				const guess = Date.now() - sbPressedAt < api.estimateRtt() + 80 && ONSLAUGHT_GLYPHS.some(api.isGlyph);
 				if (api.hasAbnormal(ABN_ONSLAUGHT_SPEED) || guess) return ONSLAUGHT_GLYPH_SPEED;
@@ -672,8 +717,8 @@ function setup(api) {
 			return 1;
 		},
 		durationFactor(sid) {
-			// some servers: Backstep 649-654 ms from its start to its end (fixed speed)
-			if (ALT_TIMING && groupOf(sid) === 26) return BACKSTEP_FIXED / (api.skills.backstep.duration || BACKSTEP_FIXED);
+			// backstepFixed: ms from its start to its end (fixed speed)
+			if (BACKSTEP_FIXED && groupOf(sid) === 26) return BACKSTEP_FIXED / (api.skills.backstep.duration || BACKSTEP_FIXED);
 			if (at(sid, 18, 0) && race() === 2) {
 				const d = api.skills.shieldBarrage;
 				return d.duration > 0 && d.durationRace2 > 0 ? d.durationRace2 / d.duration : 1;
@@ -692,18 +737,31 @@ function setup(api) {
 
 			if (blocking() && !DURING_BLOCK.includes(g)) return 'drop';
 			if (pendingSpring && !sendingSpring) {
-				if (g === 13) return 'drop'; // repeated press while it waits
+				if (g === pendingSpring.g) { // repeated press while it waits
+					if (g === 3) pendingSpring.event = api.copyEvent(event); // it says where you are now, the skill before moves you
+					return 'drop';
+				}
+				if (g === 1 && pendingSpring.g === 3) { // the next hit of a held combo key does not take the place of the Onslaught
+					if (!ours) sendPendingSpring();
+					return 'drop';
+				}
 				dropPendingSpring('new key press');
 			}
 
 			if (ours) {
-				// some servers: not shown during Lockdown Blow (they ignore them there), the press still goes out unchanged
-				if (ALT_TIMING && (g === 13 || g === 25) && groupOf(ours.skillId) === 21) {
+				// noLockdownChain: not shown during Lockdown Blow (they ignore them there), the press still goes out unchanged
+				if (NO_LOCKDOWN_CHAIN && (g === 13 || g === 25) && groupOf(ours.skillId) === 21) {
 					api.recordPacket('MOD', 'Not predicted (the server ignores it during Lockdown Blow)', { skill: api.skillLabel(sid) });
 					return 'pass';
 				}
 				if (g === 13 && !api.matchesAny(plain(ours.skillId), SPRING_AFTER)) return 'drop';
 				if (g === 3 && (!api.matchesAny(plain(ours.skillId), ONSLAUGHT_AFTER) || rg === 8)) return 'drop';
+				if (g === 3 && api.matchesAny(plain(ours.skillId), ONSLAUGHT_WAITS_FOR)) {
+					const left = Math.max(0, (ours.endAt || ours.startedAt + ours.normDuration / ours.speed) - Date.now());
+					pendingSpring = { g, during: ours, name: info.name, version: info.version, event: api.copyEvent(event), timer: api.setTimeout(sendPendingSpring, left + 1) };
+					api.recordPacket('MOD', 'Onslaught held back (the server ignores it during this skill)', { during: api.skillLabel(ours.skillId), wait: Math.round(left) });
+					return 'drop';
+				}
 				if (g === 25 && !api.matchesAny(plain(ours.skillId), WALLOP_AFTER)) return 'drop';
 				if (g === 10 && !api.matchesAny(plain(ours.skillId), DEB_AFTER)) return 'drop';
 
@@ -738,10 +796,13 @@ function setup(api) {
 			if (g !== 1) resetCombo();
 
 			if (!ours && !blocking() && info.fam.mode !== 'passthrough' && info.fam.mode !== 'stages') {
-				const busy = serverBusyLeft();
-				if (busy + HOLD_ARRIVE_AFTER > 0 && !canInterruptId(sid)) {
+				const latest = serverBusyLeft();
+				const copies = !info.fam.retry && (g !== 1 || subOf(sid) > 0);
+				if (latest + (copies ? END_SPREAD : HOLD_ARRIVE_AFTER) > 0 && !canInterruptId(sid)) {
+					// never so early that the last copy comes before the latest end
+					const wait = Math.max(0, copies ? Math.max(serverBusyLeft(true) + 2, latest + 5 - COPY_MAX * END_COPY_GAP) : latest + HOLD_ARRIVE_AFTER);
 					const r = cls.predictNow(event, info, g, false);
-					if (r === 'done') return holdRequest(info, event, busy + HOLD_ARRIVE_AFTER, 'Skill held back (server still plays the previous skill)', 'busy');
+					if (r === 'done') return holdRequest(info, event, wait, 'Skill held back (server still plays the previous skill)', 'busy', copies ? { gap: END_COPY_GAP, until: latest + END_SPREAD - wait } : null);
 				}
 			}
 
@@ -754,16 +815,15 @@ function setup(api) {
 
 			const scWait = sendingSpring ? 0 : springAfterCounterWait(sid, ours);
 			if (scWait > 0) {
-				// the chain request itself waits CHAIN_HOLD_MARGIN after it is shown (lag hold below)
-				pendingSpring = { name: info.name, version: info.version, event: api.copyEvent(event), timer: api.setTimeout(sendPendingSpring, Math.max(0, scWait - CHAIN_HOLD_MARGIN)) };
+				pendingSpring = { g: 13, name: info.name, version: info.version, event: api.copyEvent(event), timer: api.setTimeout(sendPendingSpring, scWait) };
 				api.recordPacket('MOD', 'Spring Attack held back (server takes it only late in Shield Counter)', { wait: Math.round(scWait) });
 				return 'drop';
 			}
 
 			let lag = serverLag(ours);
 			const chainReq = Boolean(ours) && !canInterrupt(g) && canInterruptId(sid);
-			if (chainReq) lag += CHAIN_HOLD_MARGIN;
-			if (lag > LAG_HOLD_MIN && info.fam.mode !== 'passthrough') {
+			const chainCopy = { gap: CHAIN_COPY_AFTER, until: CHAIN_COPY_AFTER };
+			if ((chainReq || lag > LAG_HOLD_MIN) && info.fam.mode !== 'passthrough') {
 				const src = api.serverActive();
 				let r = cls.predictNow(event, info, g, true);
 				if (r === undefined) r = cls.predictNow(event, info, g, false);
@@ -778,16 +838,11 @@ function setup(api) {
 							if (lag > srcLeft - 20) lag = Math.max(0, srcLeft - 20);
 						}
 					}
-					if (lag <= 0) {
-						api.dispatch.toServer(info.name, info.version, event);
-						if (chainReq) trackChain(info, event);
-						return 'drop';
-					}
-					return holdRequest(info, event, lag, 'Skill held back (server runs behind our animation)', chainReq ? 'chain' : 'lag');
+					return holdRequest(info, event, Math.max(0, lag), 'Skill held back (server runs behind our animation)', chainReq ? 'chain' : 'lag', chainReq ? chainCopy : null);
 				}
 			}
 			const res = cls.predictNow(event, info, g, true);
-			if (res === 'done' && chainReq) trackChain(info, event);
+			if (res === 'done' && (chainReq || (g === 1 && subOf(sid) > 0))) trackChain(info, event);
 			return res;
 		},
 
@@ -795,9 +850,9 @@ function setup(api) {
 			const sid = info.sid;
 			const ours = running() && !running().isHold ? running() : null;
 			if (g === 1) return predictCombo(event, info, ours);
-			if (g === 3 && subOf(sid) === 0) { predictOnslaught(event, info, allowChain && chainOk(sid, ONSLAUGHT_CHAIN_FROM)); return 'done'; }
+			if (g === 3 && subOf(sid) === 0) { predictOnslaught(event, info, allowChain && chainOk(sid, api.chainFrom(3, ONSLAUGHT_CHAIN_FROM))); return 'done'; }
 			if (g === 5) {
-				predictChained(event, info, 'shieldBash', allowChain && subOf(sid) === 0 && chainOk(sid, BASH_CHAIN_FROM));
+				predictChained(event, info, 'shieldBash', allowChain && subOf(sid) === 0 && chainOk(sid, api.chainFrom(5, BASH_CHAIN_FROM)));
 				sbPressedAt = Date.now();
 				return 'done';
 			}
@@ -807,7 +862,7 @@ function setup(api) {
 				return 'done';
 			}
 			if (g === 10) {
-				predictChained(event, info, 'debilitate', allowChain && chainOk(sid, DEB_CHAIN_FROM));
+				predictChained(event, info, 'debilitate', allowChain && chainOk(sid, api.chainFrom(10, DEB_CHAIN_FROM)));
 				return 'done';
 			}
 			if (g === 12) {
@@ -823,7 +878,7 @@ function setup(api) {
 				return 'done';
 			}
 			if (g === 21) {
-				predictChained(event, info, 'lockdownBlow', allowChain && chainOk(sid, LOCKDOWN_CHAIN_FROM));
+				predictChained(event, info, 'lockdownBlow', allowChain && chainOk(sid, api.chainFrom(21, LOCKDOWN_CHAIN_FROM)));
 				return 'done';
 			}
 			if (g === 25) {
@@ -832,7 +887,7 @@ function setup(api) {
 				return 'done';
 			}
 			if (g === 4) {
-				predictChained(event, info, 'challengingShout', false);
+				predictChained(event, info, 'challengingShout', allowChain && chainOk(sid, api.chainFrom(4, [])));
 				api.scheduleRetries(info.name, info.version, event, RETRY);
 				return 'done';
 			}
@@ -892,7 +947,7 @@ function setup(api) {
 			const wait = Math.min(blockWaitFor(svInfo), BLOCK_WAIT_MAX);
 			if (wait > lag) lag = wait;
 			lastBlockPress = { at: Date.now(), sentAt: Date.now(), sv: svInfo, ev: api.copyEvent(event) };
-			if (lag > LAG_HOLD_MIN && !api.isLocked(sid)) {
+			if ((lag > LAG_HOLD_MIN || wait > 0) && !api.isLocked(sid)) {
 				api.startHold(Object.assign({}, info.fam, { pressRetry: null }), event);
 				const p = pressHeld = { down: api.copyEvent(event), up: null, at: Date.now(), upAt: 0, sentAt: 0, plannedAt: Date.now() + lag };
 				api.recordPacket('MOD', 'Block held back (server runs behind our animation)', { delay: Math.round(lag) });
@@ -902,7 +957,7 @@ function setup(api) {
 					if (pressHeld !== p) return;
 					p.sentAt = Date.now();
 					if (bp) bp.sentAt = p.sentAt;
-					api.dispatch.toServer('C_PRESS_SKILL', 4, p.down);
+					sendHeldDown(p, p.at, wait > 0);
 					if (p.up) api.setTimeout(() => sendPressUp(p), Math.max(30, p.upAt - p.at));
 				}, lag);
 				return 'drop';
@@ -1009,7 +1064,6 @@ function setup(api) {
 			svMoves.clear();
 			onsPred = null;
 			resetCombo();
-			for (const h of held) api.clearTimeout(h.timer);
 			held.length = 0;
 			if (pendingSpring) api.clearTimeout(pendingSpring.timer);
 			pendingSpring = null;
