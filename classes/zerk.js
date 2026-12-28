@@ -203,6 +203,8 @@ function setup(api) {
 	const ROLL_BLOCK_EXTRA = 10;
 	const CYCLONE_BLOCK_FROM = 335;
 	const VAMP_CHAIN_BLOCK_FROM = 1030; // with some margin for jitter
+	// Thunder Strike release and Staggering Strike: the client asks for a block right where the server starts to take it
+	const EDGE_BLOCK_FROM = { '3:13': 475, '3:14': 475, '6:0': 745, '6:30': 745 };
 	const CYCLONE_END_STEPS = 1.4;
 	let cycSpin = null; // running Cyclone release: last client position report and its spin
 	const ABN_TS_RAZE_GLYPH = 24170;
@@ -644,11 +646,25 @@ function setup(api) {
 		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
 		return Math.max(0, (VAMP_CHAIN_BLOCK_FROM - arrive) / speed);
 	}
+	// a tapped block has no copies: a few ms too early, and the server plays the skill to its end and ignores the next one too
+	function edgeBlockWait() {
+		const a = running();
+		const sv = api.serverActive();
+		const from = (id) => EDGE_BLOCK_FROM[groupOf(id) + ':' + subOf(id)] || 0;
+		let limit, svAt, speed;
+		if (sv && from(sv.id)) { limit = from(sv.id); svAt = sv.start; speed = sv.speed; }
+		else if (a && from(a.skillId)) { limit = from(a.skillId); svAt = a.startedAt + api.estimateRtt(); speed = a.speed; }
+		else return 0;
+		speed = speed || api.aspd();
+		const arrive = (Date.now() - svAt + api.estimateRtt()) * speed;
+		return Math.max(0, (limit - arrive) / speed);
+	}
 	const HELD_BLOCK_TEXT = {
 		flatten: ['Block held back (Flatten chain cannot be cancelled yet)', 'Held block sent (Flatten chain can be cancelled now)'],
 		roll: ['Block held back (server still in the Evasive Smash roll)', 'Held block sent (server roll is over)'],
 		cyclone: ['Block held back (Cyclone release cannot be cancelled yet)', 'Held block sent (Cyclone release can be cancelled now)'],
-		vamp: ['Block held back (Vampiric Blow chain cannot be cancelled yet)', 'Held block sent (Vampiric Blow chain can be cancelled now)']
+		vamp: ['Block held back (Vampiric Blow chain cannot be cancelled yet)', 'Held block sent (Vampiric Blow chain can be cancelled now)'],
+		edge: ['Block held back (a few ms too early for the server)', 'Held block sent (the server takes it now)']
 	};
 	function holdFlattenBlock(event, wait, kind = 'flatten') {
 		pendingBlock = { press: api.copyEvent(event), release: null, next: [], roll: kind === 'roll', kind, timer: api.setTimeout(sendPendingBlock, wait) };
@@ -833,6 +849,10 @@ function setup(api) {
 				if (event.press && !sendingHeldBlock) {
 					const vampWait = vampChainBlockWait();
 					if (vampWait > 0) { blockHeld = true; holdFlattenBlock(event, vampWait, 'vamp'); return 'drop'; }
+				}
+				if (event.press && !sendingHeldBlock) {
+					const edgeWait = edgeBlockWait();
+					if (edgeWait > 0) { blockHeld = true; holdFlattenBlock(event, edgeWait, 'edge'); return 'drop'; }
 				}
 				if (!event.press) {
 					blockHeld = false;

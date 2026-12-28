@@ -12,11 +12,13 @@ module.exports = (S) => {
 		lastRunningHere, realActionRunning, trackRequest, confirmRequest, requestRejected, scheduleReleaseRetries
 	});
 	const predictedEnd = {};
+	const pressCopySentAt = {};
 
 	// copy of a request in case the first one gets lost; the server's refusals of copies are hidden
 	function sendRetry(name, version, data) {
 		const sid = getSkillId(data.skill);
 		(retryEchoes[sid] = retryEchoes[sid] || []).push(Date.now());
+		if (data.press) pressCopySentAt[sid] = Date.now();
 		dispatch.toServer(name, version, data);
 	}
 	// a fresh request of the same skill: copies of an older one are answered within about one ping, anything older is stale and must not
@@ -183,5 +185,5 @@ module.exports = (S) => {
 	const lastPresses = {};
 	S.lastStartReq = null;
 
-	Object.assign(S, { predictedEnd, pendingCopies, refusedPairs, pairKey, lastPresses });
+	Object.assign(S, { predictedEnd, pendingCopies, refusedPairs, pairKey, lastPresses, pressCopySentAt });
 };

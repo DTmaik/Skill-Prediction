@@ -7,9 +7,9 @@ module.exports = (S) => {
 		hook, CLS, setTimeout, clearTimeout, inReaction, noteRealLoc, predicting, familyDef, isLocked, unlock, unlockAll, matchesAny,
 		copyEvent, skillLabel, sendEnd, currentLoc, finishPrevious, clearActionTimers, startAction, dataOf, sendRetry, dropStaleEchoes,
 		lastPresses, serverSkillAckAt, shouldDrop, famOpts, cancelChargeAndHold, markUnpredicted, skillOff, pressRetries, releaseCharge,
-		startCharge
+		startCharge, dispatch, estimateRtt, pressCopySentAt
 	} = S;
-	Object.assign(S, { startHold, flushTapUp, handlePress });
+	Object.assign(S, { startHold, flushTapUp, handlePress, checkBlockRestart });
 
 	function startHold(fam, event) {
 		const sid = getSkillId(event.skill);
@@ -43,12 +43,41 @@ module.exports = (S) => {
 		}, Math.max(0, wait - (Date.now() - h.pressAt)));
 	}
 	function flushTapUp(sid) {
+		if (upAgain) {
+			// pressed again: the new block must not be ended
+			if (groupOf(sid) === groupOf(getSkillId(upAgain.up.skill))) clearUpAgain();
+			else sendUpAgain(upAgain.up);
+		}
 		const p = tapUpPending;
 		if (!p || p.sid === sid) return;
 		tapUpPending = null;
 		clearTimeout(p.timer);
 		S.recordPacket('MOD->S', 'C_PRESS_SKILL release of the resent tap sent before the next skill', { skill: skillLabel(p.sid), next: skillLabel(sid) });
 		sendRetry('C_PRESS_SKILL', 4, p.up);
+	}
+
+	// A copy of the block press that reaches the server together with the release starts a second block there right after the first one
+	// ended. No release follows for that one, the server keeps blocking and ignores every skill. So the release goes out once more.
+	const COPY_NEAR_RELEASE = 20;
+	let upAgain = null, upAgainAt = 0;
+	function sendUpAgain(up) {
+		const sid = getSkillId(up.skill);
+		clearUpAgain();
+		upAgainAt = Date.now();
+		S.recordPacket('MOD->S', 'C_PRESS_SKILL [block release repeated]', { skill: skillLabel(sid) });
+		dispatch.toServer('C_PRESS_SKILL', 4, copyEvent(up));
+	}
+	function clearUpAgain() {
+		if (upAgain) clearTimeout(upAgain.timer);
+		upAgain = null;
+	}
+	// the server started a block right after a release ended one, and no release is on its way anymore
+	function checkBlockRestart(sid) {
+		const fam = familyDef(sid), end = S.lastServerEnd, p = lastPresses[baseOf(sid)];
+		if (!fam || fam.mode !== 'hold' || fam.releaseSub !== null || !p || !p.up || upAgain) return;
+		if (!end || end.group !== groupOf(sid) || end.type !== fam.releaseEndType || Date.now() - end.at > 50) return;
+		if (Math.max(p.upAt, upAgainAt) > Date.now() - estimateRtt() + 15) return;
+		sendUpAgain(p.up);
 	}
 
 	const forwardedPress = {};
@@ -84,6 +113,7 @@ module.exports = (S) => {
 			lastPresses[base] = { down: copyEvent(event), up: null, at: Date.now() };
 		} else if (lastPresses[baseOf(sid)]) {
 			lastPresses[baseOf(sid)].up = copyEvent(event);
+			lastPresses[baseOf(sid)].upAt = Date.now();
 		}
 		if (isPlayerSkill(event.skill) && skillOff(sid)) {
 			if (event.press) {
@@ -131,6 +161,10 @@ module.exports = (S) => {
 			const h = S.hold;
 			S.hold = null;
 			if (fam.tapResend) scheduleTapResend(sid, h, event);
+			if (fam.releaseSub === null && Date.now() - (pressCopySentAt[sid] || 0) < COPY_NEAR_RELEASE) {
+				const up = copyEvent(event);
+				upAgain = { up, timer: setTimeout(() => sendUpAgain(up), COPY_NEAR_RELEASE) };
+			}
 			if (S.action !== h.action || h.action.finished) return;
 			clearActionTimers(h.action);
 			h.action.finished = true;

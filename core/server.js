@@ -45,6 +45,7 @@ module.exports = (S) => {
 			serverActions[event.id].stages.push(Date.now() - serverActions[event.id].start);
 		}
 		if (!predicting()) return;
+		if (event.stage === 0) S.checkBlockRestart(sid);
 		if (CLS.serverStage) {
 			const verdict = CLS.serverStage(event, sid);
 			if (verdict === false) return false;
