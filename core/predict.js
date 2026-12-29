@@ -67,7 +67,7 @@ module.exports = (S) => {
 					// walkDistance: the skill only moves forward when it was started while walking, standing the server keeps us in place
 					distance: (famOpts(fam, sid).walkDistance && !event.moving) ? 0
 						: (ch && ch.distanceKey !== undefined ? data[ch.distanceKey] : (ch && ch.distance !== undefined ? ch.distance : data.distance)) || 0,
-					fixedSpeed: Boolean(famOpts(fam, sid).fixedSpeed),
+					fixedSpeed: famOpts(fam, sid).fixedSpeed,
 					// clientMoving: skills you can walk in (Flurry of Blows, Bloodlust) keep the moving flag of the client
 					moving: Boolean(famOpts(fam, sid).clientMoving && event.moving),
 					walk: famOpts(fam, sid).walk,
@@ -85,7 +85,7 @@ module.exports = (S) => {
 				startAction(event, resolveTarget(sid, ch && S.skillExists(sid + ch.sub) ? ch.sub : 0), {
 					duration: durationOf(fam, sub, data),
 					distance: data.distance || 0,
-					fixedSpeed: Boolean(famOpts(fam, sid).fixedSpeed),
+					fixedSpeed: famOpts(fam, sid).fixedSpeed,
 					moving: Boolean(famOpts(fam, sid).walk && event.moving),
 					walk: famOpts(fam, sid).walk,
 					stages: stageOffsets(data),
@@ -155,7 +155,7 @@ module.exports = (S) => {
 				sendEnd(prep.skillId, 35, currentLoc(prep.loc), prep.w, prep.id);
 				startAction(event, sid, {
 					duration: durationOf(fam, sub),
-					fixedSpeed: Boolean(fam.fixedSpeed),
+					fixedSpeed: fam.fixedSpeed,
 					// casts you can walk in: moving only when you really run (like the server), later parts and the end face where you face then
 					moving: Boolean(fam.moving) && S.isClientRunning(),
 					walk: Boolean(fam.moving),
@@ -213,9 +213,9 @@ module.exports = (S) => {
 		if (S.delayedStart && !S.delayedRun) {
 			const s2 = getSkillId(event.skill);
 			if (groupOf(s2) === groupOf(S.delayedStart.sid)) return false; // client asks again while it waits
-			S.delayedStart.next.push({ name, version, event: copyEvent(event) });
-			S.recordPacket('MOD', 'Skill queued behind the held skill', { skill: skillLabel(s2), held: skillLabel(S.delayedStart.sid) });
-			return false;
+				S.delayedStart.next.push({ name, version, event: copyEvent(event) });
+				S.recordPacket('MOD', 'Skill queued behind the held skill', { skill: skillLabel(s2), held: skillLabel(S.delayedStart.sid) });
+				return false;
 		}
 		if (S.grantFix && !S.grantFix.sent && getSkillId(event.skill) === S.grantFix.from && Date.now() < S.grantFix.until) {
 			S.grantFix.sent = true;
@@ -385,7 +385,10 @@ module.exports = (S) => {
 		return true;
 	});
 
-	hook('C_START_SKILL', 7, (event) => handleStart('C_START_SKILL', 7, event, true));
+	hook('C_START_SKILL', 7, (event) => {
+		S.noteEndHeight(event.loc);
+		return handleStart('C_START_SKILL', 7, event, true);
+	});
 	hook('C_START_COMBO_INSTANT_SKILL', 4, (event) => handleStart('C_START_COMBO_INSTANT_SKILL', 4, event, true));
 	hook('C_START_INSTANCE_SKILL', 5, (event) => handleStart('C_START_INSTANCE_SKILL', 5, event, true));
 

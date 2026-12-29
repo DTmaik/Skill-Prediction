@@ -11,6 +11,12 @@ module.exports = (S) => {
 		serverSpeedCheck, measureServerEnd
 	} = S;
 
+	// fixedSpeed 'shown': the stage names 1, the skill runs with the attack speed
+	function realSpeed(event, sid) {
+		const shown = (S.famOpts(familyDef(sid), sid) || {}).fixedSpeed === 'shown' || (S.action && S.action.skillId === sid && S.action.shownFixed);
+		return shown ? S.aspd * S.speedMult() : event.speed;
+	}
+
 	hook('S_ACTION_STAGE', 9, (event) => {
 		if (!S.enabled || event.gameId !== S.cid) return;
 		const sid = getSkillId(event.skill);
@@ -28,7 +34,7 @@ module.exports = (S) => {
 			S.recordPacket('MOD', 'LEARNED: the server lets this skill interrupt again', { skill: skillLabel(sid) });
 		}
 		// at: its latest stage, start: its first one
-		if (isPlayerSkill(event.skill)) { S.serverActive = { id: sid, actionId: event.id, at: Date.now(), start: serverStageAt.get(event.id) || Date.now(), speed: event.speed }; S.reaction = null; }
+		if (isPlayerSkill(event.skill)) { S.serverActive = { id: sid, actionId: event.id, at: Date.now(), start: serverStageAt.get(event.id) || Date.now(), speed: realSpeed(event, sid) }; S.reaction = null; }
 		if (Array.isArray(event.animSeq) && event.animSeq.length && (familyDef(sid) || {}).animSeq) {
 			animSeqLearned[animKey(sid, event.stage)] = event.animSeq.map(x => ({ duration: x.duration, xyRate: x.xyRate, zRate: x.zRate, distance: x.distance }));
 		}
@@ -38,7 +44,7 @@ module.exports = (S) => {
 		}
 
 		if (event.stage === 0 || !serverActions[event.id]) {
-			serverActions[event.id] = { id: sid, start: Date.now(), speed: Number(event.speed) || 1, loc: Object.assign({}, event.loc), w: event.w, stages: [0] };
+			serverActions[event.id] = { id: sid, start: Date.now(), speed: Number(realSpeed(event, sid)) || 1, loc: Object.assign({}, event.loc), w: event.w, stages: [0] };
 			const ids = Object.keys(serverActions);
 			if (ids.length > 50) delete serverActions[ids[0]];
 		} else {

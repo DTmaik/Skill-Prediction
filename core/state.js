@@ -74,7 +74,9 @@ module.exports = (S) => {
 	const isValidLoc = (loc) => Boolean(loc) && Number.isFinite(loc.x) && Number.isFinite(loc.y) && Number.isFinite(loc.z) &&
 		!(loc.x === 0 && loc.y === 0 && loc.z === 0);
 	let realLocAt = 0;
-	const noteRealLoc = (loc) => { if (isValidLoc(loc)) { S.realLoc = { x: loc.x, y: loc.y, z: loc.z }; realLocAt = Date.now(); } };
+	// openEnd: our last skill end, it has the height of the skill's start. The first position the client names after it has the height it stands on
+	const noteEndHeight = (loc) => { if (S.openEnd && isValidLoc(loc)) { S.openEnd.loc.z = loc.z; S.openEnd = null; } };
+	const noteRealLoc = (loc) => { if (isValidLoc(loc)) { noteEndHeight(loc); S.realLoc = { x: loc.x, y: loc.y, z: loc.z }; realLocAt = Date.now(); } };
 	// end point of a refused skill: the client position if it was reported after that skill started, else the skill's start
 	const refusedEndLoc = (a) => (a.jauntStart ? jauntBack(a) : (S.realLoc && realLocAt >= (a.requestedAt || a.startedAt || 0)) ? S.realLoc : S.currentLoc(a.start));
 	// refused Teleport Jaunt (silenced, spammed): the server never moved you, so the end goes back to the start point
@@ -105,7 +107,12 @@ module.exports = (S) => {
 	}
 
 	const predicting = () => S.enabled && !S.mounted && !S.config.LEARN_MODE && S.job === JOB;
-	const familyDef = (id) => FAMILIES[groupOf(id)] || null;
+	// byRank (clients/*.js): ranks of a skill with times of their own. You have one rank of a skill at a time, every ID names it
+	const familyDef = (id) => {
+		const fam = FAMILIES[groupOf(id)] || null;
+		if (fam && fam.byRank) fam.rank = Math.floor(id / 100) % 100;
+		return fam;
+	};
 
 	const lockKey = (id) => (typeof id === 'string' ? id : `${groupOf(id)}:${subOf(id)}`);
 	const lockTimers = {}, lockEnds = {};
@@ -148,7 +155,7 @@ module.exports = (S) => {
 	Object.assign(S, {
 		SILENCE_HOLD_MS, silenceRefused, silenceAllowed, CHARGE_SYNC, disabSkill, lastFakeFamilyAt, serverAckAt, passthroughIds,
 		reactionIds, REACTION_MAX_MS, inReaction, serverStageAt, retryEchoes, activeAbnormals, GATE_JAUNT_TOLERANCE, GATE_SNAP_TOLERANCE,
-		JAUNT_HEIGHT_TOLERANCE, isValidLoc, noteRealLoc, refusedEndLoc, isClientMoving, isClientRunning, predicting, familyDef, isLocked, lock, unlock,
+		JAUNT_HEIGHT_TOLERANCE, isValidLoc, noteRealLoc, noteEndHeight, refusedEndLoc, isClientMoving, isClientRunning, predicting, familyDef, isLocked, lock, unlock,
 		unlockAll, matchesAny, copyEvent, withSkillId
 	});
 };

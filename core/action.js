@@ -30,16 +30,16 @@ module.exports = (S) => {
 		const seq = animSeqLearned[animKey(skillId, stage)] || (DEF.ANIM_SEQ || {})[animKey(skillId, stage)] || [];
 		return seq.map(x => Object.assign({}, x));
 	}
-	function sendStage(skillId, stage, speed, loc, w, newId = true, moving = false, effectScale = 1.0) {
+	function sendStage(skillId, stage, speed, loc, w, newId = true, moving = false, effectScale = 1.0, projectileSpeed = undefined) {
 		if (newId || !S.action) S.atkidBase = nextActionId();
 		const id = newId || !S.action ? S.atkidBase : S.action.id;
 		S.currentClientActionId = id;
 		lastFakeFamilyAt[groupOf(skillId)] = Date.now();
 		loc = sanitizeLoc(loc, `stage ${skillId}`);
-		dispatch.toClient('S_ACTION_STAGE', 9, {
+		dispatch.toClient('S_ACTION_STAGE', 9, Object.assign({
 			gameId: S.cid, loc: { x: loc.x, y: loc.y, z: loc.z }, w, templateId: S.model, skill: skillId,
 			stage, speed, id, effectScale: Number(effectScale) || 1.0, moving: Boolean(moving), animSeq: animSeqFor(skillId, stage)
-		});
+		}, projectileSpeed ? { projectileSpeed } : {}));
 		S.recordPacket('MOD->C', 'S_ACTION_STAGE', { skill: skillLabel(skillId), stage, speed: Number(speed).toFixed(3), id });
 		return id;
 	}
@@ -52,7 +52,7 @@ module.exports = (S) => {
 		}
 		S.currentClientActionId = null;
 		loc = sanitizeLoc(loc, `end ${skillId}`);
-		S.predictedEnd[skillId] = { loc: { x: loc.x, y: loc.y, z: loc.z }, at: Date.now(), seq: S.atkidBase };
+		S.openEnd = S.predictedEnd[skillId] = { loc: { x: loc.x, y: loc.y, z: loc.z }, at: Date.now(), seq: S.atkidBase };
 		dispatch.toClient('S_ACTION_END', 5, {
 			gameId: S.cid, loc: { x: loc.x, y: loc.y, z: loc.z }, w, templateId: S.model, skill: skillId, type, id
 		});
@@ -69,7 +69,10 @@ module.exports = (S) => {
 	function snapToLimit(a) {
 		if (!a || !a.limitEnd) return null;
 		const end = a.limitEnd;
-		const now = S.realClientLoc || currentLoc(a.start);
+		const own = S.realClientLoc; // reported during this skill
+		// a target stopped you before that point (boss next to an invisible wall): you stay there, the server takes your position
+		if (own && Math.hypot(own.x - a.start.x, own.y - a.start.y) <= Math.hypot(end.x - a.start.x, end.y - a.start.y) + 5) return { x: own.x, y: own.y, z: own.z };
+		const now = own || currentLoc(a.start);
 		if (Math.hypot(now.x - end.x, now.y - end.y) > GATE_SNAP_TOLERANCE) {
 			S.recordPacket('MOD->C', 'S_INSTANT_MOVE [GATE: back to the point the server allows]', { skill: skillLabel(a.skillId), off: Math.round(Math.hypot(now.x - end.x, now.y - end.y)) });
 			debugChat(`Gate: ${skillLabel(a.skillId)} stopped by the server - moved back ${Math.round(Math.hypot(now.x - end.x, now.y - end.y))} units`);
@@ -112,8 +115,10 @@ module.exports = (S) => {
 		}
 		finishPrevious(skillId, opts.prevEndType, event.loc);
 
-		const clsSpeed = (!opts.fixedSpeed && CLS.skillSpeed) ? (Number(CLS.skillSpeed(skillId)) || 1) : 1;
-		const baseSpeed = (opts.fixedSpeed ? 1 : S.aspd * speedMult() * clsSpeed) * knownGlyphSpeed(skillId);
+		// fixedSpeed 'shown': the stage names speed 1, but the server runs through the skill with the attack speed
+		const shownFixed = opts.fixedSpeed === 'shown', fixed = Boolean(opts.fixedSpeed) && !shownFixed;
+		const clsSpeed = (!fixed && CLS.skillSpeed) ? (Number(CLS.skillSpeed(skillId)) || 1) : 1;
+		const baseSpeed = (fixed ? 1 : S.aspd * speedMult() * clsSpeed) * knownGlyphSpeed(skillId);
 		const speed = baseSpeed * learnedSpeedFor(skillId);
 
 		const factor = glyphFactor(skillId) * (CLS.durationFactor ? (Number(CLS.durationFactor(skillId)) || 1) : 1);
@@ -124,14 +129,14 @@ module.exports = (S) => {
 		S.realClientLoc = null;
 
 		animMoving = { skillId, moving: Boolean(event.moving) };
-		const id = sendStage(skillId, 0, speed, start, w, true, opts.moving, opts.effectScale);
+		const id = sendStage(skillId, 0, shownFixed ? 1 : speed, start, w, true, opts.moving, opts.effectScale);
 		// the same group again shortly after: the next server stage may still answer the older request, so it is no ping sample
 		const rttUnsure = Boolean(S.action && groupOf(S.action.skillId) === groupOf(skillId) && Date.now() - S.action.requestedAt < 1000);
 		const a = {
 			skillId, id, start, w, speed, baseSpeed, finished: false, timers: [], endTimer: null, rttUnsure,
 			requestedAt: Date.now(), startedAt: Date.now(), dest: null, requestId: opts.requestId || skillId,
 			normDuration: opts.duration * factor, endType: opts.endType || 0, onEnd: opts.onEnd, endLoc: opts.endLoc,
-			fixedSpeed: Boolean(opts.fixedSpeed), walk: Boolean(opts.walk)
+			fixedSpeed: Boolean(opts.fixedSpeed), shownFixed, walk: Boolean(opts.walk)
 		};
 		S.action = a;
 
@@ -142,7 +147,7 @@ module.exports = (S) => {
 		for (const st of (opts.stages || [])) {
 			a.timers.push(setTimeout(() => {
 				if (S.action !== a || a.finished) return;
-				sendStage(skillId, st.stage, a.speed, opts.stageLoc ? opts.stageLoc(st.stage, start, w) : currentLoc(start), facing(a), false, a.walk ? S.isClientRunning() : opts.moving, opts.effectScale);
+				sendStage(skillId, st.stage, shownFixed ? 1 : a.speed, opts.stageLoc ? opts.stageLoc(st.stage, start, w) : currentLoc(start), facing(a), false, a.walk ? S.isClientRunning() : opts.moving, opts.effectScale);
 				S.currentClientActionId = a.id;
 				if (opts.onStage) opts.onStage(st.stage, a);
 			}, st.at * factor / speed));
@@ -211,7 +216,8 @@ module.exports = (S) => {
 	function dataOf(fam, sub) {
 		if (!fam) return null;
 		if (fam.keys && fam.keys[sub] !== undefined) return S.skills[fam.keys[sub]] || null;
-		return S.skills[fam.key] || null;
+		const own = fam.byRank && fam.byRank[fam.rank], data = S.skills[fam.key] || null;
+		return own && data ? Object.assign({}, data, own) : data;
 	}
 	function durationOf(fam, sub, data = dataOf(fam, sub)) {
 		if (!data) return 0;

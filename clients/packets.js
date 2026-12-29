@@ -96,7 +96,10 @@ function instanceConverter() {
 }
 
 // ---- wrapper ----
-// packets: { label, newest: true = always the newest version this client has, converters }
+// packets: { label, newest: true = always the newest version this client has, converters, ownFirst }
+// ownFirst: what a hook sends goes out after the packet the hook is for, not before it as usual. That packet is then held back and sent
+// again behind ours, else a block of ours would reach the server after the skill it is meant for
+const ORDERED = /^(C_|S_ACTION_|S_GRANT_|S_CANNOT_)/;
 function wrap(mod, packets, log = () => {}) {
 	const CONVERTERS = packets.converters || {};
 	const proxy = mod.dispatch || mod;
@@ -118,6 +121,22 @@ function wrap(mod, packets, log = () => {}) {
 	};
 	const note = (what) => { if (!reported.has(what)) { reported.add(what); log(what); } };
 
+	let inHook = null; // packet that is being handled: { name, kind, sent }
+	const ordered = new Set();
+	function keepOrder(name, v) {
+		if (!packets.ownFirst || ordered.has(name) || !ORDERED.test(name)) return;
+		ordered.add(name);
+		const kind = name[0] === 'C' ? 'toServer' : 'toClient';
+		mod.hook(name, v, { order: -1e9 }, () => { inHook = { name, kind, sent: 0 }; });
+		mod.hook(name, v, { order: 1e9 }, (event) => {
+			const h = inHook;
+			inHook = null;
+			if (!h || h.name !== name || !h.sent) return undefined;
+			mod[kind](name, v, event);
+			return false;
+		});
+	}
+
 	function hook(name, version, opts, cb) {
 		if (typeof opts === 'function') { cb = opts; opts = {}; }
 		if (name === '*' || typeof name !== 'string') return mod.hook(name, version, opts, cb);
@@ -130,6 +149,7 @@ function wrap(mod, packets, log = () => {}) {
 		if (version === 'raw' || version === 'event' || version === '*') return mod.hook(name, version, opts, cb);
 		const conv = CONVERTERS[name];
 		const v = versionOf(name, version);
+		keepOrder(name, v);
 		if (!conv || !conv.in) return mod.hook(name, v, opts, cb);
 		return mod.hook(name, v, opts, (event) => {
 			const view = conv.in(event);
@@ -149,6 +169,7 @@ function wrap(mod, packets, log = () => {}) {
 	}
 
 	function send(kind, name, version, data) {
+		if (inHook && inHook.kind === kind) inHook.sent++;
 		if (typeof name !== 'string') return mod[kind](name, version, data); // raw buffer
 		if (!mapped(name)) { note(`${name} does not exist on the ${packets.label} - not sent`); return false; }
 		const conv = CONVERTERS[name];

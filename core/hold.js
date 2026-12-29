@@ -4,7 +4,7 @@ const { getSkillId } = require('./util');
 
 module.exports = (S) => {
 	const { dispatch, setTimeout, clearTimeout, predicting, copyEvent, skillLabel, handleStart } = S;
-	Object.assign(S, { delayStart, dropDelayedStart, holdRequest, exactTimeout, afterEnd });
+	Object.assign(S, { delayStart, dropDelayedStart, runDelayedStart, holdRequest, exactTimeout, afterEnd });
 	const heldRequests = [];
 
 	// skill ends vary by up to ~50 ms on the server. The next skill is asked for at the earliest end and again until after the latest one:
@@ -35,6 +35,7 @@ module.exports = (S) => {
 	function runDelayedStart() {
 		const p = S.delayedStart;
 		if (!p) return;
+		clearTimeout(p.timer);
 		S.delayedStart = null;
 		if (!predicting()) return;
 		S.recordPacket('MOD->S', `${p.name} [held skill shown + sent]`, { skill: skillLabel(p.sid) });

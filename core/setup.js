@@ -3,7 +3,7 @@
 const { ruleReader } = require('../clients');
 const fs = require('fs');
 const path = require('path');
-const { DEFAULT_LOCK_DELAY, DEFAULT_RETRY_DELAYS } = require('./util');
+const { DEFAULT_LOCK_DELAY, DEFAULT_RETRY_DELAYS, BLACKLIST, setGroupAlias } = require('./util');
 
 module.exports = (S) => {
 	const { dispatch, DEF, opts } = S;
@@ -11,6 +11,8 @@ module.exports = (S) => {
 	// what the server of this client does differently (clients/<name>.js)
 	const CLIENT = opts.client || {};
 	const coreRule = ruleReader(CLIENT, 'core');
+	setGroupAlias((CLIENT.groupAlias || {})[DEF.CMD]);
+	for (const id of coreRule('classSkills', [])) BLACKLIST.delete(id); // rank 1 of a normal class skill there
 	// skill times of this client instead of the defaults of the class
 	const CLIENT_SKILLS = (CLIENT.skills || {})[DEF.CMD] || {};
 	const DEFAULT_SKILLS = JSON.parse(JSON.stringify(DEF.DEFAULT_SKILLS));

@@ -207,7 +207,7 @@ function setup(api) {
 		const a = api.startAction(event, target, {
 			duration: chain ? d.chainDuration : d.duration,
 			distance: (chain && d.chainDistance !== undefined ? d.chainDistance : d.distance) || 0,
-			fixedSpeed: Boolean((api.familyDef(sid) || {}).fixedSpeed),
+			fixedSpeed: (api.familyDef(sid) || {}).fixedSpeed,
 			prevEndType: 4,
 			requestId: sid
 		});

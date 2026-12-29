@@ -450,7 +450,7 @@ function setup(api) {
 		const a = api.startAction(event, target, Object.assign({
 			duration: chain ? d.chainDuration : d.duration,
 			distance: (chain && d.chainDistance !== undefined ? d.chainDistance : d.distance) || 0,
-			fixedSpeed: Boolean(fam.fixedSpeed),
+			fixedSpeed: fam.fixedSpeed,
 			prevEndType: 4,
 			requestId: sid
 		}, extra || {}));

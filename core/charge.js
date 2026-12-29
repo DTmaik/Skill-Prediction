@@ -62,7 +62,36 @@ module.exports = (S) => {
 		return (S.charge && S.charge.skillId === sid && !S.charge.released) || (S.hold && S.hold.skillId === sid);
 	}
 
+	// chargeRule (clients/*.js): the server adds glyphs and buffs to the attack speed instead of multiplying them, and names the result
+	// times rate as projectileSpeed. What it has on top of the known ones (gear, talents) is taken over from there
+	const chargeRest = {};
+	const chargeRuleOf = (sid) => {
+		const fam = familyDef(sid) || {}, own = (fam.byRank || {})[fam.rank];
+		return fam.chargeRule && own && own.rate ? Object.assign({}, fam.chargeRule, { rate: own.rate }) : fam.chargeRule || null;
+	};
+	function chargeByRule(rule) {
+		let mult = 1, add = 0;
+		for (const [id, v] of Object.entries(rule.mult || {})) if (S.activeAbnormals.has(Number(id))) mult += v;
+		for (const [id, v] of Object.entries(rule.buffs || {})) if (S.activeAbnormals.has(Number(id))) add += v;
+		if (S.config.AUTO_GLYPH_SYNC) for (const [id, v] of Object.entries(rule.glyphs || {})) if (S.isGlyph(Number(id))) add += v;
+		return S.aspd * S.speedMult() * mult + add;
+	}
+	function chargeSpeedFromServer(c, event) {
+		const rule = chargeRuleOf(c.skillId), sv = Number(event.projectileSpeed) || 0;
+		if (!rule || !(sv > 0)) return;
+		const real = sv / rule.rate;
+		chargeRest[groupOf(c.skillId)] = real - chargeByRule(rule);
+		if (Math.abs(real / c.speed - 1) < 0.005) return;
+		S.recordPacket('MOD', 'Charge speed taken from the server', { skill: skillLabel(c.skillId), was: c.speed.toFixed(3), now: real.toFixed(3) });
+		c.speed = real;
+		c.projectileSpeed = sv;
+		if (c.released || c.waitStopped || c.level >= c.stages.length) return;
+		scheduleChargeStages(c, c.level, (c.shownAt[c.level] || c.startedAt) + chargeStageTime(c.stages[c.level], c));
+	}
+
 	function chargeSpeedFor(sid) {
+		const rule = chargeRuleOf(sid);
+		if (rule) return Math.max(0.1, chargeByRule(rule) + (chargeRest[groupOf(sid)] || 0));
 		if (CLS.chargeSpeed) {
 			const v = CLS.chargeSpeed(sid);
 			if (v > 0) return v;
@@ -89,7 +118,7 @@ module.exports = (S) => {
 		c.level = level;
 		c.shownAt[level] = Date.now();
 		const stW = (S.lastPlayerLocAt > c.startedAt && S.wloc !== undefined) ? S.wloc : c.w;
-		sendStage(c.skillId, level, c.stageSpeed, currentLoc(c.start), stW, false);
+		sendStage(c.skillId, level, c.stageSpeed, currentLoc(c.start), stW, false, false, 1, c.projectileSpeed);
 		S.currentClientActionId = S.action.id;
 		if (level >= c.stages.length && CLS.chargeFull) CLS.chargeFull(c.skillId);
 		if (level < c.stages.length) {
@@ -137,6 +166,7 @@ module.exports = (S) => {
 		const c = S.charge;
 		const now = Date.now();
 		c.serverLevel = Math.max(c.serverLevel, event.stage);
+		if (event.stage === 0) chargeSpeedFromServer(c, event);
 		if (event.stage === 0) {
 			c.serverStart = now; c.serverLast = now;
 
@@ -165,7 +195,7 @@ module.exports = (S) => {
 		// compare without the safety margin, else the learned factor ends up too fast and eats the margin
 		const expected = (chargeStageTime(c.stages[stageIdx] || 0, c) - (c.margin || 0)) / S.chargeCorrection;
 		// the first server stage is often shorter (Sorcerer): only full stages count
-		if (expected > 50 && measured > 50 && !(CHARGE_SYNC !== null && event.stage < 2)) {
+		if (expected > 50 && measured > 50 && !(CHARGE_SYNC !== null && event.stage < 2) && !chargeRuleOf(c.skillId)) { // chargeRule: the server names the speed
 			const corr = Math.round((measured / expected) * 100) / 100;
 			// one late server stage must not change the factor: two in a row have to show it
 			if (corr > 0.5 && corr < 1.6 && Math.abs(corr - S.chargeCorrection) > 0.05) {
@@ -210,13 +240,15 @@ module.exports = (S) => {
 		S.xloc = start.x; S.yloc = start.y; S.zloc = start.z; S.wloc = event.w;
 		S.actionLocUpdated = false;
 		const speed = chargeSpeedFor(sid);
-		const stageSpeed = fam.chargeStageSpeed === 'charge' ? speed : 1;
+		const rule = chargeRuleOf(sid);
+		const stageSpeed = rule ? S.aspd * S.speedMult() : fam.chargeStageSpeed === 'charge' ? speed : 1;
+		const projectileSpeed = rule ? speed * rule.rate : undefined;
 		const level = opts.level || 0;
-		const id = sendStage(sid, level, stageSpeed, start, event.w, true);
+		const id = sendStage(sid, level, stageSpeed, start, event.w, true, false, 1, projectileSpeed);
 		S.action = { skillId: sid, requestId: sid, id, start, w: event.w, speed: 1, normDuration: 0, finished: false, timers: [], requestedAt: Date.now(), startedAt: Date.now(), isCharge: true };
 		S.charge = {
 			skillId: sid, level, timers: [], event, start, w: event.w, stages: data.chargeStages || [], serverStart: 0,
-			serverLevel: -1, shownAt: { [level]: Date.now() }, speed, stageSpeed, waitServer: Boolean(fam.waitServerStage), startedAt: Date.now(),
+			serverLevel: -1, shownAt: { [level]: Date.now() }, speed, stageSpeed, projectileSpeed, waitServer: Boolean(fam.waitServerStage), startedAt: Date.now(),
 			margin: Number(fam.chargeMargin) || 0, anchor: Boolean(fam.anchorToServer), nextAt: 0
 		};
 		scheduleChargeStages(S.charge, level);

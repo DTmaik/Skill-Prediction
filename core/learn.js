@@ -49,7 +49,8 @@ module.exports = (S) => {
 			const fam = familyDef(id);
 			return fam && t ? durationOf(fam, subOf(id)) : 0;
 		}
-		const data = S.skills[t.key];
+		const fam = familyDef(id), own = fam && fam.byRank && t.key === fam.key && fam.byRank[fam.rank];
+		const data = own ? Object.assign({}, S.skills[t.key], own) : S.skills[t.key];
 		if (!data) return 0;
 		const v = t.index !== undefined ? (data[t.prop] || [])[t.index] : data[t.prop];
 		return Number(v) || 0;
@@ -93,7 +94,7 @@ module.exports = (S) => {
 
 	function serverSpeedCheck(event, sid) {
 		const a = S.action;
-		if (!S.config.AUTO_GLYPH_SYNC || !a || a.finished || a.isCharge || a.skillId !== sid || event.stage !== 0) return;
+		if (!S.config.AUTO_GLYPH_SYNC || !a || a.finished || a.isCharge || a.shownFixed || a.skillId !== sid || event.stage !== 0) return;
 		const sv = Number(event.speed) || 0;
 		if (sv <= 0 || !a.baseSpeed) return;
 		const key = glyphKey(sid);

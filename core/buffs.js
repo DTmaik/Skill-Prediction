@@ -126,7 +126,8 @@ module.exports = (S) => {
 		if (!event.attackSpeed) return;
 		S.aspdKnown = true;
 
-		S.aspd = (event.attackSpeedBonus + event.attackSpeed) / (DEF.ASPD_BASE || event.attackSpeed);
+		// aspdBase (clients/*.js): what the server divides by when it is not the base in this packet
+		S.aspd = (event.attackSpeedBonus + event.attackSpeed) / (((S.CLIENT || {}).aspdBase || {})[DEF.CMD] || DEF.ASPD_BASE || event.attackSpeed);
 	});
 
 	Object.assign(S, { cooldownUntil, crestEnabled });

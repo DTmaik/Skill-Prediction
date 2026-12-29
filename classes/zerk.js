@@ -186,23 +186,26 @@ function setup(api) {
 	let queuedVamp = null;
 	let vampReadyAt = 0;
 	let cycloneCdUntil = 0;
+	const CYCLONE_SLOW = 900300;
 	let fakeCycloneSlow = false;
 	let statVersion = 11; // S_PLAYER_STAT_UPDATE definition used for the Cyclone slow
 	let lastStatPacket = null;
 	let blockHeld = false;
 	let vbHeld = false;
 	const VAMP_CHAIN_ON_RELEASE = api.rule('vampChainOnRelease', false);
+	const TANK_TS_RELEASE = api.rule('tankThunderStrike', true); // tank stance: the full Thunder Strike release is 3:14
 	// servers with rules of their own (clients/*.js)
 	const NO_RELEASE_CHAIN = api.rule('noReleaseChain', false);
 	const VAMP_CHAIN_END = api.rule('vampChainEnd', 0);
 	const RELEASE_END = api.rule('releaseEnd', 0);
 	const STAT_VERSION = api.rule('statUpdateVersion', 11);
 	let releaseChainAt = 0;
-	const FLATTEN_BLOCK_FROM = 1770;
+	const BLOCK_FROM = api.rule('blockFrom', {}); // earlier block points of other clients
+	const FLATTEN_BLOCK_FROM = BLOCK_FROM.flattenChain || 1770;
 	const FLATTEN_TANK_BLOCK_FROM = 1060; // tank stance chain 4:31
 	const ROLL_BLOCK_EXTRA = 10;
 	const CYCLONE_BLOCK_FROM = 335;
-	const VAMP_CHAIN_BLOCK_FROM = 1030; // with some margin for jitter
+	const VAMP_CHAIN_BLOCK_FROM = BLOCK_FROM.vampChain || 1030; // with some margin for jitter
 	// Thunder Strike release and Staggering Strike: the client asks for a block right where the server starts to take it
 	const EDGE_BLOCK_FROM = { '3:13': 475, '3:14': 475, '6:0': 745, '6:30': 745 };
 	const CYCLONE_END_STEPS = 1.4;
@@ -245,16 +248,22 @@ function setup(api) {
 	function known(id, fallback) {
 		return (knownSkills.size === 0 || knownSkills.has(id)) ? id : fallback;
 	}
-	const isInfuriate = (id) => at(id, 33, 0) && (api.familyDef(id) || {}).key === 'infuriate';
+	const isInfuriate = (id) => subOf(id) === 0 && (api.familyDef(id) || {}).key === 'infuriate';
+	// { buff, groups: { group: group } }: with this buff the tank stance variants are played under another skill group
+	const FURY = api.rule('furyVariants', null);
+	function furyId(id) {
+		const to = FURY && subOf(id) % 30 === 1 && api.hasAbnormal(FURY.buff) ? FURY.groups[groupOf(id)] : 0;
+		return to ? id + (to - groupOf(id)) * 10000 : id;
+	}
 	function resolveId(sid, offset) {
 		const g = groupOf(sid);
 		if (dstance && (g === 4 || g === 25)) {
-			if (offset === 30) return known(sid + 31, sid + 30);
-			if (offset === 0) return known(sid + 1, sid);
+			if (offset === 30) return furyId(known(sid + 31, sid + 30));
+			if (offset === 0) return furyId(known(sid + 1, sid));
 		}
 		if (dstance && g === 6 && offset === 0) return known(sid + 30, sid);
-		if (dstance && (g === 8 || isInfuriate(sid)) && offset === 0) return known(sid + 30, sid);
-		if (dstance && g === 3 && subOf(sid) === 13 && offset === 0) return known(sid + 1, sid);
+		if (dstance && (g === 8 || isInfuriate(sid)) && offset === 0 && subOf(sid) === 0) return known(sid + 30, sid);
+		if (dstance && g === 3 && subOf(sid) === 13 && offset === 0 && TANK_TS_RELEASE) return known(sid + 1, sid);
 		if (g === 30 && offset === 0 && api.hasAbnormal(ABN_AXE_COUNTER_READY)) return known(sid + 30, sid);
 		return sid + offset;
 	}
@@ -264,16 +273,19 @@ function setup(api) {
 		if (api.config.DISABLE_CHARGE || fakeCycloneSlow) return;
 		api.setTimeout(() => {
 			const c = api.charge();
-			if (!c || groupOf(c.skillId) !== 10 || c.released || fakeCycloneSlow) return;
+			// with a low ping the server's own slow is already there, ours would replace its run speed for the whole charge
+			if (!c || groupOf(c.skillId) !== 10 || c.released || fakeCycloneSlow || api.hasAbnormal(CYCLONE_SLOW)) return;
 			fakeCycloneSlow = true;
-			api.dispatch.toClient('S_ABNORMALITY_BEGIN', 3, { target: api.cid(), source: 0n, id: 900300, duration: 2147483647, unk: 0, stacks: 1 });
-			if (lastStatPacket) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', statVersion, Object.assign({}, lastStatPacket, { runSpeedBonus: lastStatPacket.runSpeedBonus - 145 }));
+			api.dispatch.toClient('S_ABNORMALITY_BEGIN', 3, { target: api.cid(), source: 0n, id: CYCLONE_SLOW, duration: 2147483647, unk: 0, stacks: 1 });
+			// half of the run speed
+			const run = lastStatPacket && Number(lastStatPacket.runSpeed) || 0;
+			if (run) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', statVersion, Object.assign({}, lastStatPacket, { runSpeedBonus: Math.round((run + lastStatPacket.runSpeedBonus) / 2) - run }));
 		}, 45);
 	}
 	function removeCycloneSlow() {
 		if (!fakeCycloneSlow) return;
 		fakeCycloneSlow = false;
-		api.dispatch.toClient('S_ABNORMALITY_END', 1, { target: api.cid(), id: 900300 });
+		api.dispatch.toClient('S_ABNORMALITY_END', 1, { target: api.cid(), id: CYCLONE_SLOW });
 		if (lastStatPacket) api.dispatch.toClient('S_PLAYER_STAT_UPDATE', statVersion, lastStatPacket);
 	}
 
@@ -398,6 +410,7 @@ function setup(api) {
 	}
 
 	const DASH_REACH = 494;
+	const DASH_TO_AIM = api.rule('dashToAim', false); // the server dashes to the point the client asked for, not to the target
 	const DASH_CORRECT = 100;
 	const NPC_UNKNOWN_GRACE = 200;
 	const SERVER_DASH_MS_PER_UNIT = 1.65;
@@ -476,7 +489,12 @@ function setup(api) {
 		const tpos = targetId ? positionOf(targetId) : null;
 		const reach = tpos ? Math.hypot(tpos.x - event.loc.x, tpos.y - event.loc.y) : Infinity;
 		let dest, travel, target = 0n;
-		if (tpos && reach <= DASH_REACH) {
+		if (DASH_TO_AIM) {
+			// the point in the packet is 15 above the ground
+			dest = { x: event.dest.x, y: event.dest.y, z: targetId && tpos ? tpos.z : event.dest.z - 15 };
+			travel = Math.hypot(dest.x - event.loc.x, dest.y - event.loc.y);
+			target = targetId;
+		} else if (tpos && reach <= DASH_REACH) {
 			dest = { x: tpos.x, y: tpos.y, z: tpos.z };
 			travel = reach;
 			target = targetId;
@@ -492,7 +510,7 @@ function setup(api) {
 			};
 			travel = full;
 		}
-		if (target && positionUncertain(target)) {
+		if (target && !DASH_TO_AIM && positionUncertain(target)) {
 			// the boss walks with a skill we have not seen yet: start the animation, the dash comes with the server (passed through)
 			const here = { x: event.loc.x, y: event.loc.y, z: event.loc.z };
 			owPredicted = { target, dest: null, wait: true };
@@ -526,7 +544,7 @@ function setup(api) {
 		if (isStanceAbnormal(id)) setDstance(true, 'abnormality ' + id);
 		if (id === 24130) timedGlyph('stagger', event.duration || 6000);
 		if (id === 24170) { timedGlyph('raze', event.duration || 5000); tsFastUntil = Date.now() + (event.duration || 5000); }
-		if (id === 900300) fakeCycloneSlow = false;
+		if (id === CYCLONE_SLOW) fakeCycloneSlow = false;
 	});
 	api.tryHook('S_ABNORMALITY_REFRESH', 1, (event) => {
 		if (event.target !== api.cid()) return;
@@ -545,10 +563,10 @@ function setup(api) {
 		}
 		if (id === 24130) { api.clearTimeout(staggerTimer); staggerGlyph = 0; }
 		if (id === 24170) { api.clearTimeout(razeTimer); razeGlyph = 0; tsFastUntil = 0; }
-		if (id === 900300) fakeCycloneSlow = false;
+		if (id === CYCLONE_SLOW) fakeCycloneSlow = false;
 	});
 	const onStats = (event) => {
-		if (event.runSpeedBonus >= 0 && !fakeCycloneSlow) lastStatPacket = Object.assign({}, event);
+		if (event.runSpeedBonus >= 0 && !fakeCycloneSlow && !api.hasAbnormal(CYCLONE_SLOW)) lastStatPacket = Object.assign({}, event);
 	};
 	// statUpdateVersion 12: this packet has one more field at its end than version 11
 	if (STAT_VERSION !== 11) { try { api.hook('S_PLAYER_STAT_UPDATE', STAT_VERSION, { order: -10 }, onStats); statVersion = STAT_VERSION; } catch (e) {  } }
@@ -700,13 +718,34 @@ function setup(api) {
 		api.dispatch.toServer('C_PRESS_SKILL', 4, ev);
 	}
 
+	// the server plays the chain where we showed the normal skill, or the other way round (pressed right at the end of the skill before)
+	const mismatch = new Set();
+	function variantMismatch(event, sid) {
+		const a = running();
+		const fam = api.familyDef(sid);
+		if (!a || event.stage !== 0 || a.skillId === sid || !fam || !fam.chains) return;
+		const chain = subOf(sid) >= 30;
+		if ((api.familyDef(a.skillId) || {}).key !== fam.key || subOf(a.skillId) >= 30 === chain) return;
+		mismatch.add(event.id);
+		const data = api.dataOf(fam, subOf(sid));
+		const dur = data && (chain ? data.chainDuration : data.duration);
+		if (!(dur > 0)) return;
+		a.normDuration = dur;
+		if (event.speed > 0) a.speed = event.speed;
+		api.scheduleActionEnd(a, dur / (a.speed || 1));
+		const left = Math.max(0, dur / (a.speed || 1) - (Date.now() - a.startedAt));
+		if (fam.selfLock === 'duration') api.lock(a.requestId || a.skillId, left);
+		for (const l of (fam.locks || [])) if (l.ms === 'duration') api.lock(l.skill, left);
+		api.recordPacket('MOD', 'Server plays another variant: timed to it', { ours: api.skillLabel(a.skillId), server: api.skillLabel(sid) });
+	}
+
 	return {
 		resolveId,
 		forcedChain(fam) {
 			// noReleaseChain: after the Vampiric Blow chain the server plays the normal Raze (behind the block or after the chain end)
 			if (fam && fam.key === 'raze' && Date.now() < noChainUntil) return false;
 			if (fam && fam.key === 'raze' && api.hasAbnormal(ABN_AXE_COUNTER_READY)) return fam.chains[0];
-			return null;
+			return  null;
 		},
 
 		chargeSpeed(sid) {
@@ -939,9 +978,21 @@ function setup(api) {
 			}
 			if (at(sid, 28, 0)) setDstance(true, 'Intimidation');
 			if (at(sid, 28, 50)) setDstance(false, 'Intimidation off');
+			variantMismatch(event, sid);
 			return undefined;
 		},
 		serverEnd(event, sid) {
+			if (mismatch.delete(event.id)) {
+				const a = running();
+				if (a && (api.familyDef(a.skillId) || {}).key === (api.familyDef(sid) || {}).key) {
+					a.finished = true;
+					api.clearActionTimers(a);
+					api.recordPacket('S->C', 'S_ACTION_END [MIRRORED: server variant ended]', { ours: api.skillLabel(a.skillId), server: api.skillLabel(sid) });
+					api.sendEnd(a.skillId, event.type, { x: event.loc.x, y: event.loc.y, z: event.loc.z }, a.w, a.id);
+					if (event.type !== 0) api.unlock(a.requestId || a.skillId);
+					return false;
+				}
+			}
 			if (at(sid, 24, 0) && pendingBlock && pendingBlock.roll) sendPendingBlock(); // pressed first: goes out before the held smash hit
 			if (at(sid, 24, 0) && pendingSmash) sendPendingSmash();
 			if (at(sid, 3, 10, 11, 12, 13, 14)) clearTsGlyphBuffs();
@@ -976,6 +1027,7 @@ function setup(api) {
 		reset() {
 			closeVampWindow();
 			removeCycloneSlow();
+			mismatch.clear();
 			if (pendingBlock) { api.clearTimeout(pendingBlock.timer); pendingBlock = null; }
 			blockHeld = false;
 			vbHeld = false;

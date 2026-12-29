@@ -12,6 +12,7 @@
 //   rules        { core: {...}, <class>: {...} }
 //   skills       { <class>: { <skill>: { <value>: ... } } } instead of the defaults in classes/<class>.js
 //   families     { <class>: { <group>: {...} } } skills of another kind than in classes/<class>.js, or new ones
+//                byRank: { rank: times } for the ranks that differ
 //   releases     { <class>: { <charge ID>: [release IDs] } } where they have another rank
 //   chains       { <class>: { <group>: [sources] } } for the lists the classes keep themselves
 const PROFILES = [

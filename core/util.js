@@ -34,7 +34,10 @@ const BLACKLIST = new Set([
 ]);
 
 const getSkillId = (skill) => (skill && typeof skill === 'object') ? Number(skill.id) : Number(skill);
-const groupOf = (id) => Math.floor(id / 10000);
+// some clients: the server plays a variant of a skill under another group, it counts as the group it belongs to (clients/*.js: groupAlias)
+let groupAlias = {};
+function setGroupAlias(map) { groupAlias = map || {}; }
+const groupOf = (id) => { const g = Math.floor(id / 10000); return groupAlias[g] || g; };
 const subOf = (id) => id % 100;
 const baseOf = (id) => Math.floor(id / 100) * 100;
 const isPlayerSkill = (skill) => {
@@ -45,5 +48,5 @@ const isPlayerSkill = (skill) => {
 
 module.exports = {
 	DEFAULT_LOCK_DELAY, DEFAULT_RETRY_DELAYS, RETRY_ECHO_WINDOW, FAKE_FAMILY_WINDOW, CHAIN_WINDOW, ATKID_KEY, nextActionId, gate,
-	BLACKLIST, getSkillId, groupOf, subOf, baseOf, isPlayerSkill
+	BLACKLIST, getSkillId, setGroupAlias, groupOf, subOf, baseOf, isPlayerSkill
 };
