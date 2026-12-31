@@ -57,13 +57,18 @@ module.exports = (S) => {
 	function sendMoveCancel(a, cancelEvent, sendNow) {
 		stopStartCopies(a);
 		const copy = copyEvent(cancelEvent);
-		if (sendNow) dispatch.toServer('C_CANCEL_SKILL', 3, copy);
+		// the server only knows the variant it plays (see serverVariant)
+		const send = () => {
+			const variant = S.serverVariant(a.skillId);
+			dispatch.toServer('C_CANCEL_SKILL', 3, variant === a.skillId ? copy : Object.assign({}, copy, { skill: variant }));
+		};
+		if (sendNow) send();
 
 		if (a.cancelRepeats) return;
 		a.cancelRepeats = true;
 		(DEF.CANCEL_RETRY_DELAYS || [40, 90, 150, 220]).forEach(delay => setTimeout(() => {
 			if (S.action !== a || a.finished) return;
-			dispatch.toServer('C_CANCEL_SKILL', 3, copy);
+			send();
 		}, delay));
 	}
 
@@ -80,6 +85,8 @@ module.exports = (S) => {
 			return false;
 		}
 		sendMoveCancel(a, event, false);
+		const variant = S.serverVariant(sid);
+		if (variant !== sid) { event.skill = variant; return true; }
 	});
 
 	let cancelGuard = null;

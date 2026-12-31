@@ -1,13 +1,33 @@
 'use strict';
 // where the character really is: moves by the server, gates, client position reports
-const { gate, getSkillId, groupOf } = require('./util');
+const { gate, getSkillId, groupOf, subOf } = require('./util');
 
 module.exports = (S) => {
 	const {
 		dispatch, DEF, hook, CLS, setTimeout, GATE_JAUNT_TOLERANCE, JAUNT_HEIGHT_TOLERANCE, isValidLoc, noteRealLoc, predicting, debugChat,
 		skillLabel, snapToLimit
 	} = S;
-	Object.assign(S, { checkServerDistance });
+	Object.assign(S, { checkServerDistance, serverVariant, resendReport });
+
+	// The client names the skill it shows. If the server plays another variant of it (chain instead of normal), it ignores the report and moves you
+	// on to the end of the skill, right through the target. So the report names the variant of the server
+	function serverVariant(id) {
+		const a = S.action, sv = S.serverActive;
+		if (!a || !sv || a.skillId !== id || sv.id === id || groupOf(sv.id) !== groupOf(id)) return id;
+		if (subOf(id) < 10 && subOf(sv.id) < subOf(id)) return id; // step before ours (combo, Overwhelm): the server goes on to ours by itself
+		return sv.start - a.requestedAt < S.estimateRtt() / 2 ? id : sv.id; // too early for an answer to this one: still the skill before
+	}
+	// reported before the server's start was here: once more with the right variant
+	let lastReport = null; // { action, id, sent, copy }
+	function resendReport() {
+		const r = lastReport, a = S.action;
+		if (!r || !a || r.action !== a || a.finished || !predicting()) return;
+		const id = serverVariant(r.id);
+		if (id === r.sent) return;
+		r.sent = id;
+		S.recordPacket('MOD->S', 'C_NOTIFY_LOCATION_IN_ACTION [variant of the server]', { shown: skillLabel(r.id), server: skillLabel(id) });
+		dispatch.toServer('C_NOTIFY_LOCATION_IN_ACTION', 4, Object.assign({}, r.copy, { skill: id }));
+	}
 
 	// compares where the server puts us with our prediction (gate protection, jaunt height)
 	function checkServerDistance(event, sid) {
@@ -116,14 +136,18 @@ module.exports = (S) => {
 		const actionAtNotify = S.lastEvent;
 		const copy = { skill: getSkillId(event.skill), stage: event.stage, loc: { x: event.loc.x, y: event.loc.y, z: event.loc.z }, w: event.w };
 		if (CLS.notify) CLS.notify(copy);
+		const variant = serverVariant(copy.skill);
+		const report = lastReport = { action: S.action, id: copy.skill, sent: variant, copy };
 		const seq = ++notifySeq;
 		for (const d of (DEF.NOTIFY_REPEATS || [100])) {
 			setTimeout(() => {
 				if (S.lastEvent !== actionAtNotify) return;
 				if (DEF.NOTIFY_REPEAT_LATEST && seq !== notifySeq) return;
-				dispatch.toServer('C_NOTIFY_LOCATION_IN_ACTION', 4, copy);
+				report.sent = serverVariant(copy.skill);
+				dispatch.toServer('C_NOTIFY_LOCATION_IN_ACTION', 4, Object.assign({}, copy, { skill: report.sent }));
 			}, d);
 		}
+		if (variant !== copy.skill) { event.skill = variant; return true; }
 		if (clamped) return true;
 	});
 };

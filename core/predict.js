@@ -227,6 +227,10 @@ module.exports = (S) => {
 		}
 		const sid = getSkillId(event.skill);
 		const fam = familyDef(sid);
+		if (S.droppedCharge && subOf(sid) >= 10 && baseOf(sid) === S.droppedCharge.skillId && Date.now() - S.droppedCharge.at < 300) {
+			S.recordPacket('MOD', 'Release of a dropped charge not sent', { skill: skillLabel(sid) });
+			return false;
+		}
 		if (isPlayerSkill(event.skill) && skillOff(sid)) return passOff(name, version, event, sid);
 		if (isPlayerSkill(event.skill) && !BLACKLIST.has(sid)) {
 			const dropReason = shouldDrop(sid);

@@ -34,7 +34,7 @@ module.exports = (S) => {
 			S.recordPacket('MOD', 'LEARNED: the server lets this skill interrupt again', { skill: skillLabel(sid) });
 		}
 		// at: its latest stage, start: its first one
-		if (isPlayerSkill(event.skill)) { S.serverActive = { id: sid, actionId: event.id, at: Date.now(), start: serverStageAt.get(event.id) || Date.now(), speed: realSpeed(event, sid) }; S.reaction = null; }
+		if (isPlayerSkill(event.skill)) { S.serverActive = { id: sid, actionId: event.id, at: Date.now(), start: serverStageAt.get(event.id) || Date.now(), speed: realSpeed(event, sid) }; S.reaction = null; S.resendReport(); }
 		if (Array.isArray(event.animSeq) && event.animSeq.length && (familyDef(sid) || {}).animSeq) {
 			animSeqLearned[animKey(sid, event.stage)] = event.animSeq.map(x => ({ duration: x.duration, xyRate: x.xyRate, zRate: x.zRate, distance: x.distance }));
 		}

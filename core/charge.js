@@ -6,7 +6,7 @@ module.exports = (S) => {
 	const {
 		dispatch, DEF, CLIENT, hook, CLS, setTimeout, clearTimeout, CHARGE_SYNC, sanitizeLoc, predicting, familyDef, copyEvent,
 		withSkillId, knownChargeGlyph, skillLabel, sendStage, sendEnd, currentLoc, finishPrevious, clearActionTimers, dataOf, sendRetry,
-		estimateRtt, serverSkillAckAt
+		estimateRtt, serverSkillAckAt, unlock, pressCopySentAt
 	} = S;
 	Object.assign(S, { resetCharge, pressRetries, resendPressAfterServerEnd, pressStillHeld, releaseCharge, chargeServerStage, startCharge });
 
@@ -135,7 +135,30 @@ module.exports = (S) => {
 		c.timers.push(setTimeout(() => showChargeLevel(c, fromLevel + 1), Math.max(0, c.nextAt - Date.now())));
 	}
 
+	// Held at least until the first level, but the server never started it (still busy with the skill before, every press refused). The release
+	// would come out later without any charge. Nothing comes out then, like without the mod
+	function neverStarted(c) {
+		if (c.serverStart || !c.stages.length || Date.now() - c.startedAt < chargeStageTime(c.stages[0], c)) return false;
+		return Date.now() - Math.max(c.startedAt, pressCopySentAt[c.skillId] || 0) > estimateRtt() + 80; // no press on its way anymore
+	}
+	S.droppedCharge = null; // { skillId, at }
+	function dropCharge(c) {
+		const a = S.action;
+		S.droppedCharge = { skillId: c.skillId, at: Date.now() };
+		S.recordPacket('MOD', 'Charge dropped (let go before the server started it)', { skill: skillLabel(c.skillId), held: Math.round(Date.now() - c.startedAt) });
+		c.released = true;
+		resetCharge();
+		unlock(c.skillId);
+		if (S.lastSkill === c.skillId) S.lastSkill = 0;
+		if (CLS.chargeDropped) CLS.chargeDropped(c.skillId);
+		if (!a || a.finished || !a.isCharge || a.skillId !== c.skillId) return;
+		a.finished = true;
+		clearActionTimers(a);
+		sendEnd(c.skillId, 0, S.realLoc || currentLoc(c.start), c.w, a.id);
+	}
+
 	function releaseCharge(fam, c) {
+		if (neverStarted(c)) return dropCharge(c);
 		const releaseSubs = fam.releaseSubs || [10, 11, 12];
 		let level = c.level;
 		const late = (Number(S.config.GLOBAL_LATENCY) || 100) + 150;

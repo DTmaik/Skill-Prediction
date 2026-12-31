@@ -757,6 +757,9 @@ function setup(api) {
 		chargeStarted(sid) {
 			if (groupOf(sid) === 10) applyCycloneSlow();
 		},
+		chargeDropped(sid) {
+			if (groupOf(sid) === 10) removeCycloneSlow();
+		},
 
 		start(event, info) {
 			const sid = info.sid;
