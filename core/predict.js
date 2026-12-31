@@ -6,7 +6,7 @@ const { getSkillId, subOf, groupOf, baseOf, CHAIN_WINDOW, isPlayerSkill, BLACKLI
 module.exports = (S) => {
 	const {
 		dispatch, DEF, GLOBAL_LOCK_DELAY, RETRY_DELAYS, hook, CLS, setTimeout, clearTimeout, JOB, SWITCH_OF_GROUP, lastFakeFamilyAt,
-		inReaction, predicting, familyDef, isLocked, lock, matchesAny, copyEvent, withSkillId, skillLabel, sendEnd, currentLoc,
+		inReaction, usingItem, predicting, familyDef, isLocked, lock, matchesAny, copyEvent, withSkillId, skillLabel, sendEnd, currentLoc,
 		startAction, dataOf, durationOf, dropStaleEchoes, serverStartedSince, scheduleRetries, estimateRtt, refusedPairs, pairKey,
 		lastRunningHere, realActionRunning, trackRequest, scheduleReleaseRetries, chainSource, resolveTarget, applyLocks, shouldDrop,
 		stageOffsets
@@ -240,7 +240,7 @@ module.exports = (S) => {
 			return;
 		}
 		if (inReaction() && isPlayerSkill(event.skill)) {
-			S.recordPacket('MOD', 'Sent without prediction (reaction running)', { skill: skillLabel(sid) });
+			S.recordPacket('MOD', usingItem() ? 'Sent without prediction (item in use)' : 'Sent without prediction (reaction running)', { skill: skillLabel(sid) });
 			return;
 		}
 

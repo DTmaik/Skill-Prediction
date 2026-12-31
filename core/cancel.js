@@ -14,6 +14,7 @@ module.exports = (S) => {
 		if (!S.enabled || event.target !== S.cid) return;
 		if (event.reaction && event.reaction.enable) {
 			S.lastSkill = 1;
+			S.itemAction = null;
 			resetCharge();
 			S.hold = null;
 			dropDelayedStart();
@@ -67,6 +68,7 @@ module.exports = (S) => {
 	}
 
 	hook('C_CANCEL_SKILL', 3, (event) => {
+		if (S.itemAction && getSkillId(event.skill) === S.itemAction.skillId) S.itemAction = null; // gets to the server before the next skill
 		if (!predicting() || event.type !== 2 || !S.action || S.action.finished) return;
 		const sid = getSkillId(event.skill);
 		if (sid !== S.action.skillId) return;

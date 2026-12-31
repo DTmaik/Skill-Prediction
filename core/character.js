@@ -23,6 +23,7 @@ module.exports = (S) => {
 		S.mounted = false;
 		S.lastSkill = 0;
 		S.serverActive = null;
+		S.itemAction = null;
 		activeAbnormals.clear();
 		dropDelayedStart();
 		if (CLS.reset) CLS.reset();

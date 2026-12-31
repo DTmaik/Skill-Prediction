@@ -40,7 +40,12 @@ module.exports = (S) => {
 
 	S.reaction = null;
 	const REACTION_MAX_MS = 5000;
-	const inReaction = () => Boolean(S.reaction && Date.now() < S.reaction.until);
+	// an action of ours that is no skill (reading a scroll, throwing a charm): the server refuses every skill until it ends or you cancel it.
+	// A skill shown meanwhile would replace it in the client, and walking away then cancels that skill and not the scroll
+	S.itemAction = null;
+	const ITEM_ACTION_MAX_MS = 30000;
+	const usingItem = () => Boolean(S.itemAction && Date.now() < S.itemAction.until);
+	const inReaction = () => usingItem() || Boolean(S.reaction && Date.now() < S.reaction.until);
 	const serverStageAt = new Map();
 	const retryEchoes = {};
 	const activeAbnormals = new Set();
@@ -154,7 +159,7 @@ module.exports = (S) => {
 
 	Object.assign(S, {
 		SILENCE_HOLD_MS, silenceRefused, silenceAllowed, CHARGE_SYNC, disabSkill, lastFakeFamilyAt, serverAckAt, passthroughIds,
-		reactionIds, REACTION_MAX_MS, inReaction, serverStageAt, retryEchoes, activeAbnormals, GATE_JAUNT_TOLERANCE, GATE_SNAP_TOLERANCE,
+		reactionIds, REACTION_MAX_MS, ITEM_ACTION_MAX_MS, usingItem, inReaction, serverStageAt, retryEchoes, activeAbnormals, GATE_JAUNT_TOLERANCE, GATE_SNAP_TOLERANCE,
 		JAUNT_HEIGHT_TOLERANCE, isValidLoc, noteRealLoc, noteEndHeight, refusedEndLoc, isClientMoving, isClientRunning, predicting, familyDef, isLocked, lock, unlock,
 		unlockAll, matchesAny, copyEvent, withSkillId
 	});

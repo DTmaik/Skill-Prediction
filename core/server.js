@@ -8,7 +8,7 @@ module.exports = (S) => {
 		isClientMoving, predicting, familyDef, unlock, skillLabel, animSeqLearned, animKey, sendEnd, currentLoc, endLocOf,
 		clearActionTimers, isPredictedServerSkill, dataOf, predictedEnd, noteRtt, refusedPairs, confirmRequest, serverSkillAckAt,
 		unpredictedAt, unpredictedExactAt, resetCharge, resendPressAfterServerEnd, chargeServerStage, serverActions, aspdFromServer,
-		serverSpeedCheck, measureServerEnd
+		serverSpeedCheck, measureServerEnd, ITEM_ACTION_MAX_MS
 	} = S;
 
 	// fixedSpeed 'shown': the stage names 1, the skill runs with the attack speed
@@ -37,6 +37,10 @@ module.exports = (S) => {
 		if (isPlayerSkill(event.skill)) { S.serverActive = { id: sid, actionId: event.id, at: Date.now(), start: serverStageAt.get(event.id) || Date.now(), speed: realSpeed(event, sid) }; S.reaction = null; }
 		if (Array.isArray(event.animSeq) && event.animSeq.length && (familyDef(sid) || {}).animSeq) {
 			animSeqLearned[animKey(sid, event.stage)] = event.animSeq.map(x => ({ duration: x.duration, xyRate: x.xyRate, zRate: x.zRate, distance: x.distance }));
+		}
+		if (isPlayerSkill(event.skill)) S.itemAction = null;
+		else if (!event.stage && sid >= 1000000 && (event.skill.type === undefined || event.skill.type === 1) && !reactionIds.has(event.id)) {
+			S.itemAction = { id: event.id, skillId: sid, until: Date.now() + ITEM_ACTION_MAX_MS };
 		}
 		if (!serverStageAt.has(event.id)) {
 			serverStageAt.set(event.id, Date.now());
@@ -139,6 +143,7 @@ module.exports = (S) => {
 		measureServerEnd(event);
 		if (S.lockTimeout && event.id === S.lockTimeout.serverId) S.clearLockTimeout();
 		if (S.serverActive && S.serverActive.actionId === event.id) S.serverActive = null;
+		if (S.itemAction && S.itemAction.id === event.id) S.itemAction = null;
 		if (isPlayerSkill(event.skill)) S.lastServerEnd = { group: groupOf(getSkillId(event.skill)), type: event.type, at: Date.now() };
 		if (S.reaction && (event.id === S.reaction.id || !isPlayerSkill(event.skill))) S.reaction = null;
 		if (!predicting()) return;
